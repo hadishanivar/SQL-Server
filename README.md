@@ -59,6 +59,42 @@ python app.py
 - اتصال ویرایش مستقیم دیتابیس مقصد است؛ بنابراین خود برنامهٔ دیگری که به همان دیتابیس متصل است، تغییر را مطابق رفتار معمول SQL Server در خواندن بعدی می‌بیند.
 - اطلاعات ورود فقط در حافظهٔ پروسهٔ محلی تا زمان بستن برنامه نگهداری می‌شود؛ در فایل پروژه ذخیره نمی‌شود. داده‌های جدول در مرورگر محلی نمایش داده می‌شوند.
 
+## استخراج خودکار ساختار دیتابیس (بازرسی فقط‌خواندنی)
+
+بخشی از پروژهٔ **Holoo Live SQL Monitor**: با `inspect_db.py` می‌توانید ساختار کامل یک دیتابیس (مثلاً هلو) را فقط با دستور‌های `SELECT` بخوانید و در دو فایل Markdown ذخیره کنید — **بدون نیاز به فایل MDF/LDF و بدون هیچ تغییری در دیتابیس**:
+
+- `output/database/database-full-documentation.md` — نام و نسخهٔ سرور، اطلاعات دیتابیس، فهرست جدول‌ها، تمام ستون‌ها و نوع داده‌ها، کلیدهای اصلی و خارجی، ایندکس‌ها، محدودیت‌ها (CHECK/UNIQUE/DEFAULT)، Viewها، Procedureها، Functionها و Triggerها (با تعریف SQL هر کدام)، به‌همراه زمان بررسی و تعداد هر بخش.
+- `output/database/relationships.md` — نقشهٔ کامل روابط جدول‌ها (FK)، روابط هر جدول به‌تفکیک («به چه چیزی وصل است» و «چه چیزی به آن وصل است»)، فهرست جدول‌های بدون کلید اصلی (مهم برای ضبط عملیات) و خلاصهٔ آماری.
+
+هر دو فایل دارای YAML front matter با نوع سند، نسخهٔ مستندات و زمان تولید هستند تا بعداً ابزارهای هوش مصنوعی بتوانند آن‌ها را با قالب ثابت بخوانند.
+
+نمونه اجرا در PowerShell (SQL Authentication، مناسب SQL Server 2008):
+
+```powershell
+py -3 inspect_db.py --server localhost --database Holoo --username sa --password '***' --legacy2008
+```
+
+نمونه با Windows Authentication و instance نام‌دار:
+
+```powershell
+py -3 inspect_db.py --server localhost --instance SQLEXPRESS --database Holoo --auth windows
+```
+
+گزینه‌ها:
+
+- `--legacy2008`: رمزنگاری TLS خاموش می‌شود (SQL Server 2008 روی همان کامپیوتر).
+- `--driver`: درایور ODBC؛ پیش‌فرض `ODBC Driver 17 for SQL Server`.
+- `--output-dir`: پوشهٔ خروجی؛ پیش‌فرض `output/database`.
+- `--password`: اگر وارد نشود و ترمینال interactive باشد، پرسیده می‌شود.
+
+نکات ایمنی:
+
+- این ابزار در کد و در زمان اجرا فقط دستور‌های `SELECT` را می‌پذیرد؛ هر دستور دیگری رد می‌شود (`database/inspector.py`).
+- اتصال با `autocommit` باز می‌شود تا هیچ تراکنش بازی باقی نماند.
+- خروجی‌ها در پوشهٔ `output/` ذخیره می‌شوند که در `.gitignore` است؛ ساختار دیتابیس به مخزن اضافه نمی‌شود.
+
+همین بازرسی در SSMS هم قابل اجراست: فایل [`database/sql2008_inspection.sql`](database/sql2008_inspection.sql) را در SSMS باز کنید؛ هر بخش با شماره جدا شده و همه فقط `SELECT` هستند.
+
 ## تست‌ها
 
 ```powershell
