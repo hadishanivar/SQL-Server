@@ -1,0 +1,36 @@
+Holoo Live SQL Monitor — Prerequisites / پیش‌نیازها
+====================================================
+
+ENGLISH
+-------
+This app connects to Microsoft SQL Server through ODBC.
+
+1. Install the ODBC driver (one of):
+   - ODBC Driver 17 for SQL Server  (recommended)
+   - ODBC Driver 13.1 / 18 for SQL Server
+   Download (official Microsoft):
+   https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server
+
+2. 32-bit / 64-bit: use the driver build that matches THIS app
+   (the packaged app is 64-bit -> install the 64-bit driver).
+
+3. The app stores its own files (logs) in:
+   %LOCALAPPDATA%\HolooLiveSQLMonitor\
+   It never writes to your Holoo database (read-only inspection
+   and controlled, confirmed edits only).
+
+PERSIAN (فارسی)
+---------------
+این برنامه برای اتصال به SQL Server از ODBC استفاده می‌کند.
+
+۱. درایور ODBC را نصب کنید (یکی از موارد زیر):
+   - ODBC Driver 17 for SQL Server  (پیشنهادی)
+   - ODBC Driver 13.1 یا 18 for SQL Server
+   دانلود رسمی از مایکروسافت:
+   https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server
+
+۲. نسخه ۶۴ بیتی درایور را نصب کنید (نسخه بسته‌بندی‌شده برنامه ۶۴ بیتی است).
+
+۳. فایل‌های برنامه (لاگ‌ها) در این مسیر ذخیره می‌شوند:
+   %LOCALAPPDATA%\HolooLiveSQLMonitor\
+   برنامه هیچ‌وقت بدون اجازه شما داده‌ای را در دیتابیس هلو تغییر نمی‌دهد.
