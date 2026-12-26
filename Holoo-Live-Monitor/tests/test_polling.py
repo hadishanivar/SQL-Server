@@ -14,7 +14,12 @@ from core.config import ConnectionConfig  # noqa: E402
 from core.monitor_engine import MonitorEngine  # noqa: E402
 from database.inspector import Inspector  # noqa: E402
 from monitoring.change_detector import PollingStrategy  # noqa: E402
-from monitoring.event_reader import ChangeEvent, ColumnChange  # noqa: E402
+from monitoring.event_reader import (  # noqa: E402
+    OP_CREATE_TABLE,
+    OP_UPDATE,
+    ChangeEvent,
+    ColumnChange,
+)
 from monitoring.polling import TableTarget, diff_snapshots  # noqa: E402
 
 
@@ -208,6 +213,76 @@ class MonitorEngineTests(unittest.TestCase):
         self.assertEqual(received[0]["table"], "Invoice")
         engine.stop()
         self.assertFalse(scheduler.running)
+
+    def test_engine_requires_a_selected_database(self):
+        config = ConnectionConfig(server="localhost", auth="windows", database="")
+        engine = MonitorEngine(config, ev.EventManager())
+        engine.attach_inspector(config, SimpleNamespace(database=None))
+        scheduler = FakeScheduler()
+        engine.scheduler = scheduler
+        with self.assertRaises(RuntimeError):
+            engine.start()
+        self.assertFalse(scheduler.running)
+
+    def test_engine_publishes_start_before_an_immediate_poll(self):
+        config = ConnectionConfig(server="localhost", auth="windows", database="Holoo")
+        bus = ev.EventManager()
+        engine = MonitorEngine(config, bus)
+        engine.attach_inspector(config, SimpleNamespace(database="Holoo"))
+
+        class ImmediateScheduler(FakeScheduler):
+            def start(self, interval, task):
+                super().start(interval, task)
+                task()
+
+        engine.scheduler = ImmediateScheduler()
+        strategy = FakeStrategy()
+        strategy.events.append(ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, pk_values={"ID": 1},
+            changes=[ColumnChange(column="Amount", old=1, new=2)],
+        ))
+        engine._poll_strategy = strategy
+        sequence = []
+        bus.subscribe(ev.EVENT_MONITOR_STARTED, lambda _message: sequence.append("started"))
+        bus.subscribe(ev.EVENT_CHANGE_DETECTED, lambda _message: sequence.append("change"))
+        engine.start()
+        self.assertEqual(sequence, ["started", "change"])
+
+    def test_engine_enables_full_database_mode(self):
+        config = ConnectionConfig(server="localhost", auth="windows", database="Holoo")
+        bus = ev.EventManager()
+        engine = MonitorEngine(config, bus)
+        engine.attach_inspector(config, SimpleNamespace(database="Holoo"), schema=make_schema())
+        engine.scheduler = FakeScheduler()
+        with patch("core.monitor_engine.PollingStrategy") as strategy_class:
+            strategy_class.return_value = FakeStrategy()
+            engine.start()
+        self.assertTrue(strategy_class.call_args.kwargs["full_database"])
+
+    def test_engine_routes_schema_and_row_events_to_their_channels(self):
+        config = ConnectionConfig(server="localhost", auth="windows", database="Holoo")
+        bus = ev.EventManager()
+        engine = MonitorEngine(config, bus)
+        engine.attach_inspector(config, SimpleNamespace(database="Holoo"), schema=make_schema())
+        scheduler = FakeScheduler()
+        engine.scheduler = scheduler
+        strategy = FakeStrategy()
+        engine._poll_strategy = strategy
+        row_events = []
+        schema_events = []
+        bus.subscribe(ev.EVENT_CHANGE_DETECTED, row_events.append)
+        bus.subscribe(ev.EVENT_SCHEMA_CHANGE_DETECTED, schema_events.append)
+        engine.start()
+        strategy.events.extend([
+            ChangeEvent(table="Invoice", operation=OP_UPDATE, pk_values={"ID": 1},
+                        changes=[ColumnChange(column="Amount", old=1, new=2)]),
+            ChangeEvent(table="Invoice", operation=OP_CREATE_TABLE,
+                        changes=[ColumnChange(column="__table__", new="Invoice")]),
+        ])
+        scheduler.task()
+        self.assertEqual(len(row_events), 1)
+        self.assertEqual(len(schema_events), 1)
+        self.assertEqual(schema_events[0]["operation"], OP_CREATE_TABLE)
 
 
 if __name__ == "__main__":

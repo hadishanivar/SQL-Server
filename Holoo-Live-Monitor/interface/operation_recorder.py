@@ -14,12 +14,21 @@ from tkinter import messagebox, ttk
 from typing import Any
 
 from core import event_manager as ev
-from monitoring.event_reader import ChangeEvent, latest_column_changes
+from monitoring.event_reader import (
+    TABLE_SCHEMA_OPERATIONS,
+    ChangeEvent,
+    is_schema_operation,
+    latest_column_changes,
+)
 from recorder.operation_capture import OperationRecorder
 
 
 def _display_value(value: Any) -> str:
-    return "NULL" if value is None else str(value)
+    if value is None:
+        return "NULL"
+    if isinstance(value, dict):
+        return ", ".join(f"{key}={value[key]}" for key in sorted(value))
+    return str(value)
 
 
 class OperationRecorderFrame(ttk.Frame):
@@ -83,6 +92,7 @@ class OperationRecorderFrame(ttk.Frame):
 
         events.subscribe(ev.EVENT_RECORDING_PROGRESS, self._on_progress)
         events.subscribe(ev.EVENT_CHANGE_DETECTED, self._on_change)
+        events.subscribe(ev.EVENT_SCHEMA_CHANGE_DETECTED, self._on_change)
         events.subscribe(
             ev.EVENT_CHANGE_DISPLAY_CLEARED,
             lambda message: self._clear_display_local(),
@@ -151,11 +161,20 @@ class OperationRecorderFrame(ttk.Frame):
         for item in self.tree.get_children():
             self.tree.delete(item)
         for event, change in latest_column_changes(self._display_events):
+            if event.operation in TABLE_SCHEMA_OPERATIONS:
+                key = event.table
+                changed_object = "table"
+            elif is_schema_operation(event.operation):
+                key = "—"
+                changed_object = change.column
+            else:
+                key = event.key_display
+                changed_object = change.column
             self.tree.insert("", 0, values=(
                 event.detected_at,
                 event.table,
                 event.operation,
-                event.key_display,
-                change.column,
+                key,
+                changed_object,
                 f"{_display_value(change.old)} → {_display_value(change.new)}",
             ))

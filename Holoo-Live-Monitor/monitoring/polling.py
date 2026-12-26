@@ -164,13 +164,44 @@ def _group_events(events: Iterable[ChangeEvent]) -> list[ChangeEvent]:
     return list(grouped.values())
 
 
-def diff_snapshots(target: TableTarget, before: Snapshot, after: Snapshot) -> list[ChangeEvent]:
-    """Return grouped INSERT/UPDATE/DELETE events with changed columns only."""
+def _row_values_equal(old: Any, new: Any, *, schema_equivalent: bool = False) -> bool:
+    if old == new:
+        return True
+    # ALTER COLUMN can make SQL Server return the same value using a different
+    # Python type (for example int 10 -> nvarchar '10').  That is a schema
+    # change, not automatically a row update.  Other values still compare
+    # normally and are reported.
+    return (
+        schema_equivalent
+        and old is not None
+        and new is not None
+        and type(old) is not type(new)
+        and str(old) == str(new)
+    )
+
+
+def diff_snapshots(
+    target: TableTarget,
+    before: Snapshot,
+    after: Snapshot,
+    *,
+    update_columns: Iterable[str] | None = None,
+    equivalent_columns: Iterable[str] = (),
+) -> list[ChangeEvent]:
+    """Return grouped INSERT/UPDATE/DELETE events with changed columns only.
+
+    ``update_columns`` is used when a schema change happens between polls.
+    Inserts and deletes still contain the complete old/new row, while updates
+    compare only the supplied common columns so added/dropped columns do not
+    look like row updates.
+    """
     if not target.primary_key:
         raise ValueError("A primary key is required for diffing.")
     timestamp = _now()
     events: list[ChangeEvent] = []
     before_keys, after_keys = set(before), set(after)
+    update_column_set = set(update_columns) if update_columns is not None else None
+    equivalent_column_set = set(equivalent_columns)
 
     for key in _ordered_keys(before_keys - after_keys):
         key_values = dict(zip(target.primary_key, key))
@@ -189,9 +220,22 @@ def diff_snapshots(target: TableTarget, before: Snapshot, after: Snapshot) -> li
     for key in _ordered_keys(before_keys & after_keys):
         old_row, new_row = before[key], after[key]
         key_values = dict(zip(target.primary_key, key))
-        for column in sorted(set(old_row) | set(new_row)):
+        columns = (
+            update_column_set
+            if update_column_set is not None
+            else set(old_row) | set(new_row)
+        )
+        for column in sorted(columns):
+            if update_column_set is not None and (
+                column not in old_row or column not in new_row
+            ):
+                continue
             old_value, new_value = old_row.get(column), new_row.get(column)
-            if old_value != new_value:
+            if not _row_values_equal(
+                old_value,
+                new_value,
+                schema_equivalent=column in equivalent_column_set,
+            ):
                 events.append(_event(
                     target, OP_UPDATE, key_values, column,
                     old_value, new_value, timestamp,

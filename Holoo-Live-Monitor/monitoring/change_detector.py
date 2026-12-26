@@ -10,7 +10,18 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Iterable
 
-from monitoring.event_reader import ChangeEvent, OP_DELETE, OP_INSERT, OP_UPDATE
+from monitoring.event_reader import (
+    OP_ADD_COLUMN,
+    OP_ALTER_COLUMN,
+    OP_CREATE_TABLE,
+    OP_DELETE,
+    OP_DROP_COLUMN,
+    OP_DROP_TABLE,
+    OP_INSERT,
+    OP_UPDATE,
+    ChangeEvent,
+)
+from monitoring.full_polling import FullDatabasePoller
 from monitoring.polling import SnapshotPoller
 
 STRATEGY_CDC = "cdc"
@@ -59,8 +70,8 @@ class TriggerStrategy(ChangeDetectionStrategy):
 class PollingStrategy(ChangeDetectionStrategy):
     """Polling فقط‌خواندنی با baseline و مقایسهٔ snapshot قبل/بعد.
 
-    برخلاف CDC/Trigger، برای فعال‌سازی نیازی به تغییر دیتابیس نیست. جدول‌های
-    بدون کلید اصلی یا بزرگ‌تر از حد ایمنی با warning رد می‌شوند.
+    برخلاف CDC/Trigger، برای فعال‌سازی نیازی به تغییر دیتابیس نیست. حالت
+    ``full_database`` کل schema و ردیف‌های دیتابیس انتخاب‌شده را بررسی می‌کند.
     """
 
     name = STRATEGY_POLL
@@ -68,12 +79,21 @@ class PollingStrategy(ChangeDetectionStrategy):
     def __init__(
         self,
         rowversion_tables: Iterable[str] | None = None,
+        *,
+        full_database: bool = False,
         **kwargs: Any,
     ) -> None:
-        self._poller = SnapshotPoller(
-            rowversion_tables=rowversion_tables, **kwargs
-        )
-        self.rowversion_tables = self._poller.rowversion_tables
+        if full_database:
+            # Full mode discovers the schema afresh on every poll.  The
+            # inspector's schema is a starting hint, not a stale target list.
+            kwargs.pop("schema", None)
+            self._poller = FullDatabasePoller(**kwargs)
+            self.rowversion_tables = set()
+        else:
+            self._poller = SnapshotPoller(
+                rowversion_tables=rowversion_tables, **kwargs
+            )
+            self.rowversion_tables = self._poller.rowversion_tables
 
     def poll(self, since: datetime | None = None) -> list[ChangeEvent]:
         return self._poller.poll(since)
@@ -140,4 +160,9 @@ __all__ = [
     "OP_INSERT",
     "OP_UPDATE",
     "OP_DELETE",
+    "OP_CREATE_TABLE",
+    "OP_DROP_TABLE",
+    "OP_ADD_COLUMN",
+    "OP_DROP_COLUMN",
+    "OP_ALTER_COLUMN",
 ]

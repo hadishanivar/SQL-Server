@@ -53,6 +53,7 @@ class OperationRecorder:
         self._captured: list[ChangeEvent] = []
         self._suspicious: list[ChangeEvent] = []
         events.subscribe(ev.EVENT_CHANGE_DETECTED, self._on_change)
+        events.subscribe(ev.EVENT_SCHEMA_CHANGE_DETECTED, self._on_change)
 
     # --- وضعیت --------------------------------------------------------------
     @property

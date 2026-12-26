@@ -13,6 +13,7 @@ from core.scheduler import Scheduler
 from database.connection import probe_server
 from database.inspector import Inspector
 from monitoring.change_detector import PollingStrategy
+from monitoring.event_reader import is_schema_operation
 
 
 class MonitorEngine:
@@ -92,24 +93,40 @@ class MonitorEngine:
     def start(self, interval_seconds: float = 5.0) -> None:
         if not self.connected or self.inspector is None:
             raise RuntimeError("ابتدا اتصال و بازرسی دیتابیس را انجام دهید.")
+        database = getattr(self.inspector, "database", None) or self.config.database
+        if not database or not str(database).strip():
+            raise RuntimeError("ابتدا دیتابیس موردنظر را در کاوشگر انتخاب کنید.")
         if self._poll_strategy is None:
             self._poll_strategy = PollingStrategy(
                 config=self.config,
-                database=getattr(self.inspector, "database", None) or self.config.database,
-                schema=self._schema,
+                database=database,
+                full_database=True,
             )
         if not self.scheduler.running:
+            if interval_seconds <= 0:
+                raise ValueError("بازهٔ زمانی باید بزرگ‌تر از صفر باشد.")
             # A new run always takes a fresh baseline; old values are not
             # reported as changes after stopping and starting again.
             reset = getattr(self._poll_strategy, "reset", None)
             if reset is not None:
                 reset()
-            self.scheduler.start(interval_seconds, self._poll_once)
+            # Publish the run boundary before Scheduler.start(): its worker may
+            # execute the first poll immediately.  Live views must accept only
+            # events belonging to this new run, never the preceding baseline.
             self.events.publish(ev.EVENT_MONITOR_STARTED, {"interval": interval_seconds})
             self.events.publish(
                 ev.EVENT_MONITOR_STATUS,
                 {"status": "running", "message": "مانیتور Polling فعال است"},
             )
+            try:
+                self.scheduler.start(interval_seconds, self._poll_once)
+            except Exception as exc:
+                self.events.publish(ev.EVENT_MONITOR_STOPPED, {})
+                self.events.publish(
+                    ev.EVENT_MONITOR_STATUS,
+                    {"status": "error", "message": str(exc)},
+                )
+                raise
 
     def stop(self) -> None:
         if self.scheduler.running:
@@ -122,7 +139,12 @@ class MonitorEngine:
         try:
             changes = self._poll_strategy.poll()
             for change in changes:
-                self.events.publish(ev.EVENT_CHANGE_DETECTED, change.to_dict())
+                event_type = (
+                    ev.EVENT_SCHEMA_CHANGE_DETECTED
+                    if is_schema_operation(change.operation)
+                    else ev.EVENT_CHANGE_DETECTED
+                )
+                self.events.publish(event_type, change.to_dict())
         except Exception as exc:
             self.events.publish(
                 ev.EVENT_MONITOR_STATUS, {"status": "error", "message": str(exc)}
