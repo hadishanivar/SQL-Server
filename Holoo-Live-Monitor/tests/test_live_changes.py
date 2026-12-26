@@ -109,6 +109,31 @@ class LiveChangesDisplayTests(unittest.TestCase):
             [event.table for event in frame._display_events], ["AfterBaseline"]
         )
 
+    def test_from_now_button_clears_old_rows_and_waits_for_new_run(self):
+        frame = self.make_frame()
+        frame._accept_changes = True
+        frame._on_change(event_payload("OldTable"))
+        self.assertEqual(len(frame.tree.rows), 1)
+
+        class Engine:
+            def start(self):
+                pass
+
+        frame.engine = Engine()
+        frame.start_monitor()
+        self.assertEqual(frame._display_events, [])
+        self.assertFalse(frame._accept_changes)
+
+        # Events arriving before the new run boundary are not historical rows.
+        frame._on_change(event_payload("BeforeBaseline"))
+        self.assertEqual(frame._display_events, [])
+        frame._on_monitor_started({})
+        frame._on_change(event_payload("ChangedTable"))
+        self.assertEqual([event.table for event in frame._display_events], ["ChangedTable"])
+        self.assertEqual(frame.tree.rows[0][1], "ChangedTable")
+        self.assertEqual(frame.tree.rows[0][3], "ID=1")
+        self.assertEqual(frame.tree.rows[0][4], "Amount")
+
     def test_latest_value_per_record_and_field_is_retained(self):
         frame = self.make_frame()
         frame._on_monitor_started({})
