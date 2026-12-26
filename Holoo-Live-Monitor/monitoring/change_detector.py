@@ -1,12 +1,8 @@
-"""استراتژی‌های تشخیص تغییر (مرحلهٔ ۴ طرح: انتخاب موتور تشخیص تغییر).
+"""استراتژی‌های تشخیص تغییر برای SQL Server.
 
-سه گزینهٔ واقعی برای SQL Server 2008:
-1. CDC  — اگر Edition و وضعیت نصب اجازه دهد (sql2008_compatibility).
-2. Triggerهای کنترل‌شده — فقط روی کپی دیتابیس و پس از تست (audit_manager).
-3. Polling بر اساس ستون rowversion/timestamp — بدون دست زدن به دیتابیس.
-
-طبق طرح: این Triggerها را فقط بعد از بررسی دیتابیس و تست روی کپی آن
-نصب می‌کنیم؛ برای هر تغییر شناسه رویداد، زمان، جدول و کلید رکورد ذخیره می‌شود.
+Polling با snapshot و baseline پیاده‌سازی شده و فقط SELECT اجرا می‌کند.
+CDC و Triggerهای کنترل‌شده گزینه‌های اختیاری هستند و بدون پیاده‌سازی/تنظیمات
+اختصاصی سرور فعال نمی‌شوند. نصب Trigger هرگز به‌صورت خودکار انجام نمی‌شود.
 """
 from __future__ import annotations
 
@@ -14,8 +10,8 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Iterable
 
-from database.sql2008_compatibility import recommended_strategy
 from monitoring.event_reader import ChangeEvent, OP_DELETE, OP_INSERT, OP_UPDATE
+from monitoring.polling import SnapshotPoller
 
 STRATEGY_CDC = "cdc"
 STRATEGY_TRIGGER = "trigger"
@@ -61,20 +57,33 @@ class TriggerStrategy(ChangeDetectionStrategy):
 
 
 class PollingStrategy(ChangeDetectionStrategy):
-    """مقایسهٔ دوره‌ای ردیف‌ها بر اساس ستون rowversion/timestamp.
+    """Polling فقط‌خواندنی با baseline و مقایسهٔ snapshot قبل/بعد.
 
-    بدون هیچ تغییری در دیتابیس هلو کار می‌کند؛ هزینهٔ آن poll دوره‌ای است.
+    برخلاف CDC/Trigger، برای فعال‌سازی نیازی به تغییر دیتابیس نیست. جدول‌های
+    بدون کلید اصلی یا بزرگ‌تر از حد ایمنی با warning رد می‌شوند.
     """
 
     name = STRATEGY_POLL
 
-    def __init__(self, rowversion_tables: Iterable[str] | None = None) -> None:
-        self.rowversion_tables = set(rowversion_tables or [])
+    def __init__(
+        self,
+        rowversion_tables: Iterable[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._poller = SnapshotPoller(
+            rowversion_tables=rowversion_tables, **kwargs
+        )
+        self.rowversion_tables = self._poller.rowversion_tables
 
     def poll(self, since: datetime | None = None) -> list[ChangeEvent]:
-        # پس از شناسایی ستون‌های rowversion در schema_reader پیاده‌سازی می‌شود:
-        # SELECT pk, rowversion FROM <table> WHERE rowversion > @last
-        raise NotImplementedError("Polling پس از شناسایی ستون‌های rowversion پیاده‌سازی می‌شود.")
+        return self._poller.poll(since)
+
+    def reset(self) -> None:
+        self._poller.reset()
+
+    @property
+    def warnings(self) -> list[str]:
+        return list(self._poller.warnings)
 
 
 def detect_rowversion_tables(schema: Any) -> list[str]:
@@ -92,20 +101,28 @@ def detect_rowversion_tables(schema: Any) -> list[str]:
     return result
 
 
-def choose_strategy(edition: str, product_version: str, schema: Any = None) -> ChangeDetectionStrategy:
-    """انتخاب خودکار استراتژی: CDC در صورت پشتیبانی، وگرنه Trigger یا Polling.
+def choose_strategy(
+    edition: str,
+    product_version: str,
+    schema: Any = None,
+    *,
+    strategy: str = STRATEGY_POLL,
+    **kwargs: Any,
+) -> ChangeDetectionStrategy:
+    """انتخاب استراتژی با پیش‌فرض امن و فقط‌خواندنی Polling.
 
-    طبق طرح: اگر CDC از نظر نسخه/تنظیمات قابل استفاده نباشد،
-    سراغ Triggerهای کنترل‌شده می‌رویم (پس از تست روی کپی).
+    CDC و Trigger فقط با درخواست صریح انتخاب می‌شوند و همچنان نیازمند
+    پیاده‌سازی/تنظیمات اختصاصی سرور هستند. Polling برای شروع نیازی به
+    تغییر دیتابیس ندارد.
     """
-    preferred = recommended_strategy(edition, product_version)
-    if preferred == STRATEGY_CDC:
+    del edition, product_version  # retained for API compatibility
+    if strategy == STRATEGY_CDC:
         return CdcStrategy()
-    # مسیر امن‌تر برای شروع: Polling بدون دست زدن به دیتابیس؛
-    # Trigger فقط پس از تست روی کپی فعال می‌شود.
-    if schema is not None:
-        return PollingStrategy(detect_rowversion_tables(schema))
-    return TriggerStrategy()
+    if strategy == STRATEGY_TRIGGER:
+        return TriggerStrategy()
+    if strategy != STRATEGY_POLL:
+        raise ValueError(f"Unknown change detection strategy: {strategy}")
+    return PollingStrategy(schema=schema, **kwargs)
 
 
 __all__ = [

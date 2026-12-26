@@ -145,7 +145,11 @@ class Inspector:
     def __init__(self, config: ConnectionConfig, database: str | None = None) -> None:
         self.config = config
         self.database = database
-        self._conn = connect(config, database).__enter__()
+        # Keep the context manager alive for the whole Inspector lifetime.
+        # Calling __enter__() on a temporary context manager would finalize
+        # its generator immediately and close the connection before query().
+        self._connection_context = connect(config, database)
+        self._conn = self._connection_context.__enter__()
 
     def query(self, name: str) -> list[dict[str, Any]]:
         if name not in ALL_QUERIES:
@@ -205,6 +209,8 @@ class Inspector:
         return report
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        context = self._connection_context
+        self._conn = None
+        self._connection_context = None
+        if context is not None:
+            context.__exit__(None, None, None)

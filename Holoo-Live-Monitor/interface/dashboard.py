@@ -54,6 +54,7 @@ class Dashboard(tk.Tk):
         self.docs_tab = DocumentationViewerFrame(
             notebook, on_generate_database=self._generate_database_docs
         )
+        self.events.subscribe(ev.EVENT_DB_CONNECTED, self._on_explorer_connected)
 
         notebook.add(self.recorder_tab, text="ضبط عملیات")
         notebook.add(self.live_tab, text="تغییرات زنده")
@@ -64,6 +65,23 @@ class Dashboard(tk.Tk):
         status.pack(fill="x", side="bottom")
         status.configure(text=" آماده — دیتابیس هلو فقط‌خواندنی است؛ هیچ تغییری اعمال نمی‌شود.")
         self.status_bar = status
+
+    def _on_explorer_connected(self, message: dict[str, Any]) -> None:
+        """Use the explorer's successful read-only connection for Live Monitor."""
+        if message.get("source") != "explorer":
+            return
+        inspector = self.explorer_tab.inspector
+        if inspector is None:
+            return
+        self.engine.attach_inspector(
+            config=self.explorer_tab._collect_config(),
+            inspector=inspector,
+            schema=self.explorer_tab.last_schema,
+            server_info=message,
+        )
+        self.status_bar.configure(
+            text="اتصال برای مانیتور آماده است؛ حالا «شروع مانیتور» را بزنید."
+        )
 
     # --- رویدادهای پس از پایان ضبط ------------------------------------------
     def _on_recording_finished(self, summary: Any) -> None:
@@ -126,6 +144,7 @@ class Dashboard(tk.Tk):
     def _on_close(self) -> None:
         try:
             self.engine.close()
+            self.explorer_tab.close()
             self.store.close()
         finally:
             self.destroy()

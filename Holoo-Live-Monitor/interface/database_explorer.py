@@ -110,9 +110,15 @@ class DatabaseExplorerFrame(ttk.Frame):
             text=f"متصل: {schema.database_name} — {len(schema.tables)} جدول، "
                  f"{len(rel.edges)} رابطه"
         )
-        self.events.publish(
-            ev.EVENT_DB_CONNECTED,
-            {"serverName": schema.server_name, "database": schema.database_name},
-        )
         self.last_report = report
         self.last_schema = schema
+        self.events.publish(
+            ev.EVENT_DB_CONNECTED,
+            {"serverName": schema.server_name, "database": schema.database_name, "source": "explorer"},
+        )
+
+    def close(self) -> None:
+        """Release the explorer-owned read-only connection."""
+        if self.inspector is not None:
+            self.inspector.close()
+            self.inspector = None

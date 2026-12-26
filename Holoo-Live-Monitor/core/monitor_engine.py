@@ -1,14 +1,7 @@
-"""موتور مانیتورینگ — هماهنگ‌کنندهٔ اتصال، بازرسی و تشخیص تغییرات.
+"""Coordination of read-only inspection and change detection.
 
-چرخهٔ عمر:
-    engine = MonitorEngine(config, event_bus)
-    engine.connect()      # اتصال فقط‌خواندنی + بازرسی اولیه (فعال)
-    engine.start()        # شروع تشخیص تغییرات (پس از انتخاب موتور تشخیص — مرحله ۴ طرح)
-    engine.stop()
-
-اتصال واقعی به دیتابیس هلو پس از دریافت خروجی SSMS و تکمیل
-database/schema_reader فعال می‌شود؛ تا آن زمان connect() با
-داده‌های نمونه/ساختاری قابل آزمایش است.
+The engine uses the safe Polling strategy by default. CDC and Trigger remain
+explicit, server-specific options; starting a monitor never installs them.
 """
 from __future__ import annotations
 
@@ -17,25 +10,27 @@ from typing import Any
 from core import event_manager as ev
 from core.config import ConnectionConfig
 from core.scheduler import Scheduler
-from database.connection import connection_string, probe_server
+from database.connection import probe_server
 from database.inspector import Inspector
+from monitoring.change_detector import PollingStrategy
 
 
 class MonitorEngine:
-    """قلب برنامه: اتصال، بازرسی و چرخهٔ تشخیص تغییرات."""
+    """Heart of the desktop monitor: connection, baseline and polling cycle."""
 
     def __init__(self, config: ConnectionConfig, events: ev.EventManager) -> None:
         self.config = config
         self.events = events
         self.scheduler = Scheduler()
         self.inspector: Inspector | None = None
-        self.server_info: dict[str, Any] | None = None
+        self.server_info: dict[str, Any] = {}
         self.connected = False
-        self._poll_strategy = None  # ChangeDetectionStrategy — مرحله ۴ طرح
+        self._schema: Any = None
+        self._owns_inspector = False
+        self._poll_strategy: Any = None
 
-    # --- اتصال -------------------------------------------------------------
+    # --- connection ------------------------------------------------------
     def test_connection(self) -> dict[str, Any]:
-        """تست اتصال بدون تغییر هیچ چیزی؛ اطلاعات سرور و دیتابیس‌ها را برمی‌گرداند."""
         try:
             self.config.validate()
             info = probe_server(self.config)
@@ -46,34 +41,75 @@ class MonitorEngine:
             raise
 
     def connect(self, database: str | None = None) -> dict[str, Any]:
-        """اتصال پایدار به دیتابیس و ساخت Inspector برای بازرسی ساختار."""
+        """Open an owned read-only Inspector for the selected database."""
+        if self.scheduler.running:
+            self.stop()
         info = self.test_connection()
         target = database or self.config.database
-        self.inspector = Inspector(self.config, target)
+        new_inspector = Inspector(self.config, target)
+        if self.inspector is not None and self._owns_inspector:
+            self.inspector.close()
+        self.inspector = new_inspector
+        self._owns_inspector = True
+        self._schema = None
+        self._poll_strategy = None
         self.server_info = info
         self.connected = True
         return info
 
-    # --- چرخهٔ مانیتورینگ ---------------------------------------------------
+    def attach_inspector(
+        self,
+        config: ConnectionConfig,
+        inspector: Inspector,
+        schema: Any = None,
+        server_info: dict[str, Any] | None = None,
+    ) -> None:
+        """Attach the Inspector owned by Database Explorer.
+
+        This lets the Live Monitor use the same configuration/schema that the
+        user just inspected. The explorer keeps ownership of its Inspector;
+        each polling cycle uses its own short-lived read-only connection.
+        """
+        if inspector is None:
+            raise ValueError("An inspector is required.")
+        if self.scheduler.running:
+            self.stop()
+        if (
+            self.inspector is not None
+            and self._owns_inspector
+            and self.inspector is not inspector
+        ):
+            self.inspector.close()
+        self.config = config
+        self.inspector = inspector
+        self._schema = schema
+        self.server_info = dict(server_info or {})
+        self.connected = True
+        self._owns_inspector = False
+        self._poll_strategy = None
+
+    # --- monitoring ------------------------------------------------------
     def start(self, interval_seconds: float = 5.0) -> None:
         if not self.connected or self.inspector is None:
-            raise RuntimeError("ابتدا اتصال را برقرار کنید (connect).")
+            raise RuntimeError("ابتدا اتصال و بازرسی دیتابیس را انجام دهید.")
         if self._poll_strategy is None:
-            # صادقانه: موتور تشخیص تغییر هنوز انتخاب نشده (مرحله ۴ طرح).
+            self._poll_strategy = PollingStrategy(
+                config=self.config,
+                database=getattr(self.inspector, "database", None) or self.config.database,
+                schema=self._schema,
+            )
+        if not self.scheduler.running:
+            # A new run always takes a fresh baseline; old values are not
+            # reported as changes after stopping and starting again.
+            reset = getattr(self._poll_strategy, "reset", None)
+            if reset is not None:
+                reset()
+            self.scheduler.start(interval_seconds, self._poll_once)
+            self.events.publish(ev.EVENT_MONITOR_STARTED, {"interval": interval_seconds})
             self.events.publish(
                 ev.EVENT_MONITOR_STATUS,
-                {
-                    "status": "waiting_strategy",
-                    "message": (
-                        "موتور تشخیص تغییر هنوز انتخاب نشده است؛ "
-                        "تا انتخاب CDC یا Trigger، مانیتور زنده فعال نمی‌شود."
-                    ),
-                },
+                {"status": "running", "message": "مانیتور Polling فعال است"},
             )
-            return
-        if not self.scheduler.running:
-            self.scheduler.start(interval_seconds, self._poll_once)
-        self.events.publish(ev.EVENT_MONITOR_STARTED, {"interval": interval_seconds})
 
     def stop(self) -> None:
         if self.scheduler.running:
@@ -83,20 +119,36 @@ class MonitorEngine:
     def _poll_once(self) -> None:
         if self._poll_strategy is None:
             return
-        for change in self._poll_strategy.poll():
-            self.events.publish(ev.EVENT_CHANGE_DETECTED, change.to_dict())
+        try:
+            changes = self._poll_strategy.poll()
+            for change in changes:
+                self.events.publish(ev.EVENT_CHANGE_DETECTED, change.to_dict())
+        except Exception as exc:
+            self.events.publish(
+                ev.EVENT_MONITOR_STATUS, {"status": "error", "message": str(exc)}
+            )
+            return
+        warnings = getattr(self._poll_strategy, "warnings", [])
+        if warnings:
+            self.events.publish(
+                ev.EVENT_MONITOR_STATUS,
+                {"status": "running", "message": " | ".join(warnings)},
+            )
 
     def status(self) -> dict[str, Any]:
         return {
             "connected": self.connected,
             "monitoring": self.scheduler.running,
             "strategy": getattr(self._poll_strategy, "name", None),
-            "server": (self.server_info or {}).get("serverName"),
+            "server": self.server_info.get("serverName"),
         }
 
     def close(self) -> None:
         self.stop()
-        if self.inspector is not None:
+        if self.inspector is not None and self._owns_inspector:
             self.inspector.close()
-            self.inspector = None
+        self.inspector = None
+        self._schema = None
+        self._poll_strategy = None
         self.connected = False
+        self._owns_inspector = False
