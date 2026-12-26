@@ -15,6 +15,29 @@ OP_INSERT = "INSERT"
 OP_UPDATE = "UPDATE"
 OP_DELETE = "DELETE"
 
+# Schema changes use the same event envelope so they can flow through the
+# existing event bus without being confused with row-level events.
+OP_CREATE_TABLE = "CREATE_TABLE"
+OP_DROP_TABLE = "DROP_TABLE"
+OP_ADD_COLUMN = "ADD_COLUMN"
+OP_DROP_COLUMN = "DROP_COLUMN"
+OP_ALTER_COLUMN = "ALTER_COLUMN"
+
+ROW_OPERATIONS = frozenset({OP_INSERT, OP_UPDATE, OP_DELETE})
+SCHEMA_OPERATIONS = frozenset({
+    OP_CREATE_TABLE,
+    OP_DROP_TABLE,
+    OP_ADD_COLUMN,
+    OP_DROP_COLUMN,
+    OP_ALTER_COLUMN,
+})
+TABLE_SCHEMA_OPERATIONS = frozenset({OP_CREATE_TABLE, OP_DROP_TABLE})
+
+
+def is_schema_operation(operation: str) -> bool:
+    return operation in SCHEMA_OPERATIONS
+
+
 # --- منبع تشخیص (استراتژی) --------------------------------------------------
 SOURCE_CDC = "cdc"
 SOURCE_TRIGGER = "trigger"
@@ -40,10 +63,10 @@ class ColumnChange:
 
 @dataclass
 class ChangeEvent:
-    """یک تغییر شناسایی‌شده روی یک رکورد."""
+    """یک تغییر شناسایی‌شده روی ردیف یا شیء schema دیتابیس."""
 
     table: str
-    operation: str                     # INSERT | UPDATE | DELETE
+    operation: str                     # row operation or schema operation
     detected_at: str = ""              # ISO timestamp
     spid: int | None = None            # شناسهٔ نشست SQL Server
     schema: str = "dbo"
@@ -54,7 +77,7 @@ class ChangeEvent:
     event_id: str | None = None        # شناسهٔ یکتا برای ترتیب
 
     def __post_init__(self) -> None:
-        if self.operation not in (OP_INSERT, OP_UPDATE, OP_DELETE):
+        if self.operation not in ROW_OPERATIONS | SCHEMA_OPERATIONS:
             raise ValueError(f"نوع عملیات نامعتبر: {self.operation}")
         if not self.detected_at:
             self.detected_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
@@ -115,15 +138,25 @@ def latest_column_changes(
     این تابع روی رویدادهای ورودی تغییری ایجاد نمی‌کند و نشست‌های SQLite یا
     دیتابیس SQL Server را پاک نمی‌کند؛ فقط برای نمایش زنده/گزارش استفاده می‌شود.
     identity شامل جدول، کلید رکورد و نام ستون است تا تغییرات رکوردهای مختلف
-    با هم تداخل پیدا نکنند.
+    با هم تداخل پیدا نکنند. رویدادهای schema جدا نگه داشته می‌شوند تا هر
+    ایجاد/حذف شیء در گزارش باقی بماند.
     """
-    latest: dict[tuple[str, str, str, str], tuple[int, ChangeEvent, ColumnChange]] = {}
+    latest: dict[tuple[Any, ...], tuple[int, ChangeEvent, ColumnChange]] = {}
+    schema_changes: list[tuple[int, ChangeEvent, ColumnChange]] = []
     for index, event in enumerate(events):
         key_token = json.dumps(
             event.pk_values, sort_keys=True, ensure_ascii=False, default=str
         )
         for change in event.changes:
+            if is_schema_operation(event.operation):
+                # Schema objects do not have row primary keys.  Keep each
+                # schema event so CREATE -> DROP or ADD_COLUMN -> DROP_COLUMN
+                # cannot erase one another from the live/audit display.
+                schema_changes.append((index, event, change))
+                continue
             identity = (event.schema, event.table, key_token, change.column)
             latest[identity] = (index, event, change)
-    ordered = sorted(latest.values(), key=lambda item: item[0])
+    ordered = sorted(
+        [*latest.values(), *schema_changes], key=lambda item: item[0]
+    )
     return [(event, change) for _, event, change in ordered]

@@ -34,6 +34,7 @@ from monitoring.audit_manager import install  # noqa: E402
 from monitoring.event_reader import (  # noqa: E402
     ChangeEvent,
     ColumnChange,
+    OP_ADD_COLUMN,
     OP_INSERT,
     OP_UPDATE,
     latest_column_changes,
@@ -337,6 +338,23 @@ class RecorderTests(unittest.TestCase):
             recorder = OperationRecorder(store, ev.EventManager())
             with self.assertRaises(ValueError):
                 recorder.start("   ")
+            store.close()
+
+    def test_schema_event_is_recorded_and_analyzed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SessionStore(Path(tmp) / "s.db")
+            bus = ev.EventManager()
+            recorder = OperationRecorder(store, bus)
+            recorder.start("تغییر ساختار")
+            event = ChangeEvent(
+                table="Invoice", operation=OP_ADD_COLUMN,
+                changes=[ColumnChange(column="Title", new={"data_type": "nvarchar"})],
+            )
+            bus.publish(ev.EVENT_SCHEMA_CHANGE_DETECTED, event.to_dict())
+            summary = recorder.stop()
+            self.assertEqual(summary.event_count, 1)
+            analysis = analyze("تغییر ساختار", recorder.captured_events)
+            self.assertEqual(analysis.tables[0].operation, OP_ADD_COLUMN)
             store.close()
 
 

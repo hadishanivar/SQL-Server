@@ -20,7 +20,13 @@ from core.config import (
     CONFIDENCE_PENDING,
     CONFIDENCE_VERIFIED,
 )
-from monitoring.event_reader import ChangeEvent, OP_DELETE, OP_INSERT, OP_UPDATE
+from monitoring.event_reader import (
+    TABLE_SCHEMA_OPERATIONS,
+    ChangeEvent,
+    OP_DELETE,
+    OP_INSERT,
+    OP_UPDATE,
+)
 from monitoring.transaction_tracker import merged_timeline, sort_events
 
 
@@ -124,7 +130,10 @@ def analyze(
     for event in related_list:
         op = per_table.setdefault(event.table, TableOperation(table=event.table, operation=""))
         counters[event.table][event.operation] += 1
-        touched[event.table].update(event.changed_columns)
+        if event.operation in TABLE_SCHEMA_OPERATIONS:
+            touched[event.table].add(event.operation)
+        else:
+            touched[event.table].update(event.changed_columns)
         if event.operation == OP_INSERT:
             op.insert_count += 1
         elif event.operation == OP_UPDATE:

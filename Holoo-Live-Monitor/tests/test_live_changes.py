@@ -117,6 +117,35 @@ class LiveChangesDisplayTests(unittest.TestCase):
         self.assertEqual(len(frame.tree.rows), 1)
         self.assertIn("2 → 3", frame.tree.rows[0][5])
 
+    def test_schema_history_keeps_create_and_drop_events(self):
+        frame = self.make_frame()
+        frame._on_monitor_started({})
+        for operation in ("CREATE_TABLE", "DROP_TABLE"):
+            frame._on_change({
+                "table": "Temporary",
+                "operation": operation,
+                "changes": [{"column": "__table__", "old": None, "new": "Temporary"}],
+            })
+        self.assertCountEqual(
+            [row[2] for row in frame.tree.rows], ["DROP_TABLE", "CREATE_TABLE"]
+        )
+
+    def test_schema_events_are_rendered_as_object_changes(self):
+        frame = self.make_frame()
+        frame._on_monitor_started({})
+        frame._on_change({
+            "table": "Invoice", "operation": "ADD_COLUMN",
+            "changes": [{"column": "Title", "old": None, "new": {"data_type": "nvarchar"}}],
+        })
+        frame._on_change({
+            "table": "Invoice", "operation": "CREATE_TABLE",
+            "changes": [{"column": "__table__", "old": None, "new": "Invoice"}],
+        })
+        self.assertTrue(any(row[2] == "ADD_COLUMN" and row[4] == "Title"
+                            for row in frame.tree.rows))
+        self.assertTrue(any(row[2] == "CREATE_TABLE" and row[4] == "table"
+                            for row in frame.tree.rows))
+
 
 if __name__ == "__main__":
     unittest.main()
