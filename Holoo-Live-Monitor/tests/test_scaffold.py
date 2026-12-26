@@ -31,7 +31,13 @@ from documentation.version_manager import (  # noqa: E402
     parse_operation_filename,
 )
 from monitoring.audit_manager import install  # noqa: E402
-from monitoring.event_reader import ChangeEvent, ColumnChange, OP_INSERT, OP_UPDATE  # noqa: E402
+from monitoring.event_reader import (  # noqa: E402
+    ChangeEvent,
+    ColumnChange,
+    OP_INSERT,
+    OP_UPDATE,
+    latest_column_changes,
+)
 from monitoring.transaction_tracker import group_by_transaction  # noqa: E402
 from recorder.correlation_engine import (  # noqa: E402
     CorrelationContext,
@@ -214,6 +220,29 @@ class EventAndTrackerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ChangeEvent(table="T", operation="UPSERT")
 
+    def test_latest_column_changes_keep_only_newest_value_per_cell(self):
+        first = ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, detected_at="2026-12-24T10:00:00+00:00",
+            pk_values={"ID": 1},
+            changes=[ColumnChange(column="Amount", old=1, new=2),
+                     ColumnChange(column="Title", old="a", new="b")],
+        )
+        second = ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, detected_at="2026-12-24T10:01:00+00:00",
+            pk_values={"ID": 1}, changes=[ColumnChange(column="Amount", old=2, new=3)],
+        )
+        other_record = ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, detected_at="2026-12-24T10:02:00+00:00",
+            pk_values={"ID": 2}, changes=[ColumnChange(column="Amount", old=8, new=9)],
+        )
+        rows = latest_column_changes([first, second, other_record])
+        self.assertEqual(len(rows), 3)
+        amount_for_1 = [change for event, change in rows
+                        if event.pk_values == {"ID": 1} and change.column == "Amount"]
+        self.assertEqual(len(amount_for_1), 1)
+        self.assertEqual((amount_for_1[0].old, amount_for_1[0].new), (2, 3))
+        self.assertEqual(len(first.changes), 2)  # source events are not mutated
+
     def test_grouping(self):
         events = [
             make_event("Invoice", minute=0),
@@ -332,6 +361,28 @@ class MaskingTests(unittest.TestCase):
 
 
 class DocumentTests(unittest.TestCase):
+    def test_operation_values_keep_only_latest_field_value(self):
+        from documentation.operation_documenter import build_document
+
+        first = ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, detected_at="2026-12-24T10:00:00+00:00",
+            pk_values={"ID": 1},
+            changes=[ColumnChange(column="Amount", old="old-amount", new="middle-amount"),
+                     ColumnChange(column="Title", old="old-title", new="new-title")],
+        )
+        second = ChangeEvent(
+            table="Invoice", operation=OP_UPDATE, detected_at="2026-12-24T10:01:00+00:00",
+            pk_values={"ID": 1}, changes=[ColumnChange(column="Amount", old="middle-amount", new="latest-amount")],
+        )
+        analysis = analyze("ویرایش فاکتور", [first, second], [])
+        document = build_document({"operation": "ویرایش فاکتور", "id": 1}, analysis)
+        self.assertIn("latest-amount", document)
+        self.assertNotIn("old-amount", document)
+        # The intermediate value is the old side of the latest transition,
+        # but it must not appear as a separate historical row.
+        self.assertEqual(document.count("middle-amount"), 1)
+        self.assertIn("old-title", document)
+
     def test_database_document_from_sample(self):
         from documentation.database_documenter import build_document
         from database.relationship_reader import build_relationship_map as brm

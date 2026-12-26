@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import date, datetime
 from decimal import Decimal
@@ -13,7 +14,69 @@ app = Flask(__name__)
 app.config.update(JSON_SORT_KEYS=False, MAX_CONTENT_LENGTH=2 * 1024 * 1024)
 _lock = RLock()
 _connection: dict[str, Any] | None = None
-_activity: list[dict[str, str]] = []
+_activity: list[dict[str, Any]] = []
+
+
+def _activity_key_value(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the structured PK used to identify the latest change of a field."""
+    value = item.get("keyValue")
+    return value if isinstance(value, dict) else None
+
+
+def _activity_identity(item: dict[str, Any]) -> tuple[str, str, str, str, str]:
+    """Identify a cell, not just a field name, so equal field names in other rows stay separate."""
+    key_value = _activity_key_value(item)
+    key_token = (
+        json.dumps(key_value, sort_keys=True, ensure_ascii=False, default=str)
+        if key_value is not None
+        else str(item.get("key", ""))
+    )
+    return (
+        str(item.get("database", "")),
+        str(item.get("schema", "dbo")),
+        str(item.get("table", "")),
+        key_token,
+        str(item.get("field", "")),
+    )
+
+
+def record_activity(item: dict[str, Any]) -> None:
+    """Keep only the newest value for each database/table/record/field.
+
+    This is deliberately an in-memory display/report history.  It never issues
+    SQL and therefore cannot delete or roll back a value in SQL Server.
+    """
+    identity = _activity_identity(item)
+    with _lock:
+        _activity[:] = [old for old in _activity if _activity_identity(old) != identity]
+        _activity.append(item)
+
+
+def activity_items(
+    database: str | None = None, schema: str | None = None, table: str | None = None
+) -> list[dict[str, Any]]:
+    """Return a snapshot, optionally limited to one table."""
+    with _lock:
+        items = [dict(item) for item in _activity]
+    return [
+        item for item in items
+        if (database is None or item.get("database") == database)
+        and (schema is None or item.get("schema") == schema)
+        and (table is None or item.get("table") == table)
+    ]
+
+
+def public_activity(item: dict[str, Any]) -> dict[str, Any]:
+    """Do not expose the internal structured key just to render the history table."""
+    result = dict(item)
+    result.pop("keyValue", None)
+    return result
+
+
+def activity_text(value: Any) -> str:
+    if value is None:
+        return "NULL"
+    return str(value)
 
 
 def json_value(value: Any) -> Any:
@@ -167,24 +230,87 @@ def columns():
 def rows():
     database = ensure_db_name(request.args.get("database", ""))
     schema, table = request.args.get("schema", "dbo"), request.args.get("table", "")
+    changed_only = request.args.get("changedOnly", "").lower() in {"1", "true", "yes"}
     try:
-        page, page_size = max(1, int(request.args.get("page", 1))), min(200, max(1, int(request.args.get("pageSize", 50))))
+        page = max(1, int(request.args.get("page", 1)))
+        page_size = min(200, max(1, int(request.args.get("pageSize", 50))))
         with get_connection(database) as conn:
             cols = get_table_metadata(conn, database, schema, table)
             names = [c["name"] for c in cols]
             pk = [c["name"] for c in cols if c["primaryKey"]]
-            if not names: return jsonify(rows=[], columns=[], total=0, page=page)
+            if not names:
+                return jsonify(rows=[], columns=[], primaryKey=pk, total=0, page=page,
+                               pageSize=page_size, changedOnly=changed_only, changedColumns=[])
+
             qtable = f"{quote_identifier(schema)}.{quote_identifier(table)}"
-            total = conn.cursor().execute(f"SELECT COUNT_BIG(*) FROM {qtable}").fetchone()[0]
-            order = ", ".join(quote_identifier(x) for x in pk) if pk else "(SELECT NULL)"
-            select = ", ".join(quote_identifier(x) for x in names)
-            result = conn.cursor().execute(f"SELECT {select} FROM {qtable} ORDER BY {order} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", ( (page-1)*page_size, page_size)).fetchall()
+            changed_columns: list[str] = []
+            record_keys: list[dict[str, Any]] = []
+            if changed_only:
+                # The activity store contains only the latest value for each cell.
+                # Use its structured PK to return just the records that have changes.
+                activity = activity_items(database, schema, table)
+                changed_columns = list(dict.fromkeys(str(item.get("field", "")) for item in activity))
+                col_names = set(names)
+                changed_columns = [name for name in changed_columns if name in col_names]
+                seen_keys = set()
+                for item in activity:
+                    key_value = _activity_key_value(item)
+                    if not key_value or set(key_value) != set(pk):
+                        continue
+                    token = json.dumps(key_value, sort_keys=True, ensure_ascii=False, default=str)
+                    if token in seen_keys:
+                        continue
+                    seen_keys.add(token)
+                    record_keys.append({k: key_value[k] for k in pk})
+
+                if not changed_columns or not record_keys:
+                    return jsonify(rows=[], columns=[], primaryKey=pk, total=0, page=page,
+                                   pageSize=page_size, changedOnly=True,
+                                   changedColumns=changed_columns)
+
+                # Keep PKs visible for context and for safe editing; hide every
+                # other column which has not changed in the display history.
+                cols = [c for c in cols if c["primaryKey"] or c["name"] in changed_columns]
+                names = [c["name"] for c in cols]
+                conditions = []
+                params: list[Any] = []
+                for key_value in record_keys:
+                    conditions.append(
+                        "(" + " AND ".join(f"{quote_identifier(k)}=?" for k in pk) + ")"
+                    )
+                    params.extend(key_value[k] for k in pk)
+                where = " WHERE " + " OR ".join(conditions)
+                total = conn.cursor().execute(
+                    f"SELECT COUNT_BIG(*) FROM {qtable}{where}", tuple(params)
+                ).fetchone()[0]
+                order = ", ".join(quote_identifier(x) for x in pk)
+                select = ", ".join(quote_identifier(x) for x in names)
+                result = conn.cursor().execute(
+                    f"SELECT {select} FROM {qtable}{where} ORDER BY {order} "
+                    "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                    tuple(params) + ((page - 1) * page_size, page_size),
+                ).fetchall()
+            else:
+                total = conn.cursor().execute(f"SELECT COUNT_BIG(*) FROM {qtable}").fetchone()[0]
+                order = ", ".join(quote_identifier(x) for x in pk) if pk else "(SELECT NULL)"
+                select = ", ".join(quote_identifier(x) for x in names)
+                result = conn.cursor().execute(
+                    f"SELECT {select} FROM {qtable} ORDER BY {order} "
+                    "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                    ((page - 1) * page_size, page_size),
+                ).fetchall()
+
             records = []
             for record in result:
                 item = {name: json_value(value) for name, value in zip(names, record)}
-                item["__key"] = {k: json_value(record[names.index(k)]) for k in pk} if pk else None
+                item["__key"] = (
+                    {k: json_value(record[names.index(k)]) for k in pk} if pk else None
+                )
                 records.append(item)
-        return jsonify(rows=records, columns=cols, primaryKey=pk, total=int(total), page=page, pageSize=page_size)
+        return jsonify(
+            rows=records, columns=cols, primaryKey=pk, total=int(total), page=page,
+            pageSize=page_size, changedOnly=changed_only, changedColumns=changed_columns,
+        )
     except Exception as exc:
         return jsonify(error=str(exc)), 400
 
@@ -219,20 +345,80 @@ def update():
             cur.execute(f"UPDATE {qtable} SET {quote_identifier(field)}=? WHERE {where}", (new_value, *(key[k] for k in pk_names)))
             if cur.rowcount != 1: raise ValueError("تعداد رکوردهای به‌روزشده یک نبود؛ تغییر لغو شد.")
             conn.commit()
-        _activity.append({"time": datetime.now().astimezone().isoformat(timespec="seconds"), "database": database, "schema": schema, "table": table, "field": field, "key": str(key), "old": str(previous), "new": str(new_value), "description": description})
+        key_display = ", ".join(f"{k}={activity_text(key[k])}" for k in pk_names)
+        record_activity({
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "database": database,
+            "schema": schema,
+            "table": table,
+            "field": field,
+            "key": str(key),
+            "keyDisplay": key_display,
+            "keyValue": {k: json_value(key[k]) for k in pk_names},
+            "old": json_value(previous),
+            "new": json_value(new_value),
+            "description": description,
+        })
         return jsonify(saved=True, oldValue=previous, newValue=new_value)
     except Exception as exc:
         return jsonify(error=str(exc)), 400
 
 
+@app.get("/api/activity")
+def activity():
+    """Read-only in-memory history used by the changed-columns view."""
+    try:
+        database = request.args.get("database")
+        if database is not None:
+            ensure_db_name(database)
+        items = activity_items(
+            database=database,
+            schema=request.args.get("schema"),
+            table=request.args.get("table"),
+        )
+        return jsonify(activities=[public_activity(item) for item in items], count=len(items))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+
+@app.post("/api/activity/clear")
+def clear_activity():
+    """Clear only the program's display/report history, never SQL Server data."""
+    with _lock:
+        count = len(_activity)
+        _activity.clear()
+    return jsonify(cleared=True, count=count, databaseChanged=False)
+
+
 @app.get("/api/report.md")
 def report():
-    lines = ["# گزارش تغییرات دیتابیس SQL Server", "", f"ساخته‌شده: {datetime.now().astimezone().isoformat(timespec='minutes')}", "", "| زمان | دیتابیس | جدول | فیلد | کلید رکورد | مقدار قبلی | مقدار جدید | شرح کار |", "|---|---|---|---|---|---|---|---|"]
-    for item in _activity:
-        cells = [item[k].replace("|", "\\|").replace("\n", " ") for k in ("time", "database", "table", "field", "key", "old", "new", "description")]
+    items = activity_items()
+    lines = [
+        "# گزارش تغییرات دیتابیس SQL Server",
+        "",
+        f"ساخته‌شده: {datetime.now().astimezone().isoformat(timespec='minutes')}",
+        "",
+        "> فقط آخرین تغییر هر فیلد نمایش داده می‌شود؛ پاک کردن تاریخچه تأثیری بر داده‌های دیتابیس ندارد.",
+        "",
+        "| زمان | دیتابیس | جدول | فیلد | کلید رکورد | مقدار قبلی | مقدار جدید | شرح کار |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for item in items:
+        table_name = f"{item.get('schema', 'dbo')}.{item.get('table', '')}"
+        values = [
+            item.get("time", ""), item.get("database", ""), table_name,
+            item.get("field", ""), item.get("keyDisplay") or item.get("key", ""),
+            item.get("old"), item.get("new"), item.get("description", ""),
+        ]
+        cells = [activity_text(value).replace("|", "\\|").replace("\n", " ") for value in values]
         lines.append("| " + " | ".join(cells) + " |")
-    if not _activity: lines += ["", "هنوز تغییری از طریق این برنامه ثبت نشده است."]
-    return send_file(BytesIO(("\n".join(lines) + "\n").encode("utf-8")), mimetype="text/markdown; charset=utf-8", as_attachment=True, download_name="sql-change-report.md")
+    if not items:
+        lines += ["", "هنوز تغییری از طریق این برنامه ثبت نشده است."]
+    return send_file(
+        BytesIO(("\n".join(lines) + "\n").encode("utf-8")),
+        mimetype="text/markdown; charset=utf-8", as_attachment=True,
+        download_name="sql-change-report.md",
+    )
 
 
 if __name__ == "__main__":

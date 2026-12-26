@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterable
 
 # --- عملیات روی رکورد -------------------------------------------------------
 OP_INSERT = "INSERT"
@@ -105,3 +105,25 @@ def changes_from_before_after(
         if old != new:
             result.append(ColumnChange(column=key, old=old, new=new))
     return result
+
+
+def latest_column_changes(
+    events: Iterable[ChangeEvent],
+) -> list[tuple[ChangeEvent, ColumnChange]]:
+    """فقط آخرین تغییر هر فیلد در هر رکورد را برگرداند.
+
+    این تابع روی رویدادهای ورودی تغییری ایجاد نمی‌کند و نشست‌های SQLite یا
+    دیتابیس SQL Server را پاک نمی‌کند؛ فقط برای نمایش زنده/گزارش استفاده می‌شود.
+    identity شامل جدول، کلید رکورد و نام ستون است تا تغییرات رکوردهای مختلف
+    با هم تداخل پیدا نکنند.
+    """
+    latest: dict[tuple[str, str, str, str], tuple[int, ChangeEvent, ColumnChange]] = {}
+    for index, event in enumerate(events):
+        key_token = json.dumps(
+            event.pk_values, sort_keys=True, ensure_ascii=False, default=str
+        )
+        for change in event.changes:
+            identity = (event.schema, event.table, key_token, change.column)
+            latest[identity] = (index, event, change)
+    ordered = sorted(latest.values(), key=lambda item: item[0])
+    return [(event, change) for _, event, change in ordered]

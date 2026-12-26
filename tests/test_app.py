@@ -79,6 +79,84 @@ class AppTests(unittest.TestCase):
         self.assertEqual(cursor.calls[-1][1], ('after', 7))
         self.assertEqual(webapp._activity[-1]['description'], 'اصلاح عنوان')
 
+    def test_update_replaces_previous_display_value_for_same_cell(self):
+        metadata = [
+            {'name': 'id', 'type': 'int', 'identity': True, 'computed': False, 'primaryKey': True},
+            {'name': 'title', 'type': 'nvarchar', 'identity': False, 'computed': False, 'primaryKey': False},
+        ]
+
+        def save(old, new):
+            connection = FakeConnection([FakeCursor(first=(old,))])
+            with patch.object(webapp, 'get_connection', return_value=connection), patch.object(webapp, 'get_table_metadata', return_value=metadata):
+                response = self.client.post('/api/update', json={
+                    'database': 'AppDB', 'schema': 'dbo', 'table': 'Items', 'field': 'title',
+                    'key': {'id': 7}, 'value': new, 'description': 'اصلاح عنوان',
+                })
+            self.assertEqual(response.status_code, 200)
+
+        save('before', 'after')
+        save('after', 'latest')
+        self.assertEqual(len(webapp.activity_items()), 1)
+        self.assertEqual(webapp.activity_items()[0]['old'], 'after')
+        self.assertEqual(webapp.activity_items()[0]['new'], 'latest')
+
+    def test_activity_keeps_only_latest_value_per_record_and_field(self):
+        base = {
+            'time': '2026-12-26T10:00:00+00:00', 'database': 'AppDB',
+            'schema': 'dbo', 'table': 'Items', 'key': "{'id': 7}",
+            'keyDisplay': 'id=7', 'description': 'اصلاح',
+        }
+        webapp.record_activity({**base, 'field': 'title', 'old': 'before', 'new': 'after', 'keyValue': {'id': 7}})
+        webapp.record_activity({**base, 'field': 'title', 'old': 'after', 'new': 'latest', 'keyValue': {'id': 7}})
+        webapp.record_activity({**base, 'field': 'title', 'old': 'other', 'new': 'other-new', 'keyValue': {'id': 8}})
+        webapp.record_activity({**base, 'field': 'amount', 'old': 1, 'new': 2, 'keyValue': {'id': 7}})
+
+        items = webapp.activity_items('AppDB', 'dbo', 'Items')
+        self.assertEqual(len(items), 3)
+        title_for_7 = [item for item in items if item['field'] == 'title' and item['keyValue'] == {'id': 7}]
+        self.assertEqual(len(title_for_7), 1)
+        self.assertEqual(title_for_7[0]['new'], 'latest')
+        response = self.client.get('/api/activity?database=AppDB&schema=dbo&table=Items')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json['count'], 3)
+        self.assertNotIn('keyValue', response.json['activities'][0])
+
+    def test_changed_only_rows_include_pk_and_changed_columns_only(self):
+        metadata = [
+            {'name': 'id', 'type': 'int', 'identity': True, 'computed': False, 'primaryKey': True},
+            {'name': 'title', 'type': 'nvarchar', 'identity': False, 'computed': False, 'primaryKey': False},
+            {'name': 'unchanged', 'type': 'nvarchar', 'identity': False, 'computed': False, 'primaryKey': False},
+        ]
+        webapp.record_activity({
+            'database': 'AppDB', 'schema': 'dbo', 'table': 'Items', 'field': 'title',
+            'key': "{'id': 7}", 'keyValue': {'id': 7}, 'old': 'before', 'new': 'after',
+        })
+        count_cursor = FakeCursor(first=(1,))
+        data_cursor = FakeCursor(many=[(7, 'after')])
+        connection = FakeConnection([count_cursor, data_cursor])
+        with patch.object(webapp, 'get_connection', return_value=connection), patch.object(webapp, 'get_table_metadata', return_value=metadata):
+            response = self.client.get('/api/rows?database=AppDB&schema=dbo&table=Items&changedOnly=true')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([column['name'] for column in response.json['columns']], ['id', 'title'])
+        self.assertEqual(response.json['rows'][0]['title'], 'after')
+        self.assertEqual(response.json['rows'][0]['__key'], {'id': 7})
+        self.assertNotIn('[unchanged]', data_cursor.calls[0][0])
+        self.assertIn('[id]=?', data_cursor.calls[0][0])
+
+    def test_clear_activity_never_opens_database_connection(self):
+        webapp.record_activity({
+            'database': 'AppDB', 'schema': 'dbo', 'table': 'Items', 'field': 'title',
+            'key': "{'id': 7}", 'keyValue': {'id': 7}, 'old': 'before', 'new': 'after',
+        })
+        with patch.object(webapp, 'get_connection', side_effect=AssertionError('database must not be touched')):
+            response = self.client.post('/api/activity/clear')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json['cleared'])
+        self.assertFalse(response.json['databaseChanged'])
+        self.assertEqual(webapp.activity_items(), [])
+        report = self.client.get('/api/report.md').get_data(as_text=True)
+        self.assertNotIn('after', report)
+
     def test_report_download_is_markdown(self):
         response = self.client.get('/api/report.md')
         self.assertEqual(response.status_code, 200)
