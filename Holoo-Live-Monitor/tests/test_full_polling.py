@@ -186,6 +186,27 @@ class FullDatabasePollingTests(unittest.TestCase):
         self.assertEqual(by_operation[OP_INSERT].pk_values, {"ID": 4})
         self.assertEqual(by_operation[OP_DELETE].pk_values, {"ID": 2})
 
+    def test_only_changed_tables_are_emitted_after_baseline(self):
+        database = FakeDatabase()
+        changed = table("ChangedTable", [
+            column("ID", primary_key=True, ordinal=1), column("Amount")
+        ])
+        unchanged = table("UnchangedTable", [
+            column("ID", primary_key=True, ordinal=1), column("Amount")
+        ])
+        database.set_table(changed, [{"ID": 1, "Amount": 10}])
+        database.set_table(unchanged, [{"ID": 1, "Amount": 20}])
+        poller = self.make_poller(database)
+        poller.poll()
+
+        database.rows(changed)[0]["Amount"] = 11
+        events = poller.poll()
+        self.assertEqual(len(poller.row_snapshots), 2)  # both tables were read
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].table, "ChangedTable")
+        self.assertEqual(events[0].changed_columns, ["Amount"])
+        self.assertFalse(any(event.table == "UnchangedTable" for event in events))
+
     def test_schema_changes_and_new_tables_are_monitored(self):
         database = FakeDatabase()
         invoice = table("Invoice", [column("ID", primary_key=True, ordinal=1), column("Amount")])

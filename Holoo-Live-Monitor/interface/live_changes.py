@@ -38,7 +38,9 @@ class LiveChangesFrame(ttk.Frame):
         toolbar = ttk.Frame(self)
         toolbar.pack(fill="x")
         ttk.Label(toolbar, text="تغییرات زندهٔ دیتابیس", font=("", 11, "bold")).pack(side="right")
-        self.start_btn = ttk.Button(toolbar, text="شروع مانیتور", command=self.start_monitor)
+        self.start_btn = ttk.Button(
+            toolbar, text="تغییرات از الان به بعد", command=self.start_monitor
+        )
         self.start_btn.pack(side="left", padx=4)
         self.stop_btn = ttk.Button(toolbar, text="توقف", command=self.stop_monitor, state="disabled")
         self.stop_btn.pack(side="left", padx=4)
@@ -49,7 +51,7 @@ class LiveChangesFrame(ttk.Frame):
 
         ttk.Label(
             self,
-            text="تغییرات ردیف‌ها و ساختار (جدول/ستون) پس از baseline نشان داده می‌شود؛ پاک کردن نمایش، دیتابیس را حذف نمی‌کند.",
+            text="با زدن «تغییرات از الان به بعد»، baseline جدید از همهٔ جدول‌ها ساخته می‌شود؛ فقط جدول، ردیف و ستون‌هایی که بعد از آن تغییر کرده‌اند نمایش داده می‌شوند.",
             foreground="#667085",
         ).pack(anchor="e", pady=(4, 6))
 
@@ -97,7 +99,7 @@ class LiveChangesFrame(ttk.Frame):
         self._accept_changes = False
         self._clear_display_local()
         self.status.configure(
-            text="متصل شد؛ برای ساخت baseline و نمایش تغییرات جدید، مانیتور را شروع کنید"
+            text="متصل شد؛ با «تغییرات از الان به بعد» baseline جدید بسازید"
         )
 
     def _on_monitor_started(self, _message: dict[str, Any]) -> None:
@@ -164,6 +166,11 @@ class LiveChangesFrame(ttk.Frame):
         self.status.configure(text="مانیتور فعال است" if running else "متوقف شد")
 
     def start_monitor(self) -> None:
+        # The button is the boundary for the new display.  Discard the previous
+        # run immediately; only events from the new baseline/run are accepted
+        # after MonitorEngine publishes MONITOR_STARTED.
+        self._accept_changes = False
+        self._clear_display_local()
         try:
             self.engine.start()
         except Exception as exc:
