@@ -21,6 +21,10 @@ class LiveChangesFrame(ttk.Frame):
         # This list belongs only to the live view.  Clearing it never touches
         # OperationRecorder, SessionStore, or the SQL Server database.
         self._display_events: list[ChangeEvent] = []
+        # Only events from the current monitor run may reach the live view.
+        # In particular, old rows must not survive a reconnect or a new
+        # baseline.  This is display state only; recorded events are untouched.
+        self._accept_changes = False
 
         toolbar = ttk.Frame(self)
         toolbar.pack(fill="x")
@@ -36,7 +40,7 @@ class LiveChangesFrame(ttk.Frame):
 
         ttk.Label(
             self,
-            text="فقط آخرین تغییر هر فیلد و رکورد نشان داده می‌شود؛ پاک کردن نمایش، دیتابیس را حذف نمی‌کند.",
+            text="فقط تغییرات پس از اتصال/baseline و آخرین مقدار هر فیلد نشان داده می‌شود؛ پاک کردن نمایش، دیتابیس را حذف نمی‌کند.",
             foreground="#667085",
         ).pack(anchor="e", pady=(4, 6))
 
@@ -74,10 +78,32 @@ class LiveChangesFrame(ttk.Frame):
             lambda message: self._clear_display_local(),
         )
         events.subscribe(ev.EVENT_MONITOR_STATUS, self._on_status)
-        events.subscribe(ev.EVENT_MONITOR_STARTED, lambda message: self._set_running(True))
-        events.subscribe(ev.EVENT_MONITOR_STOPPED, lambda message: self._set_running(False))
+        events.subscribe(ev.EVENT_DB_CONNECTED, self._on_db_connected)
+        events.subscribe(ev.EVENT_MONITOR_STARTED, self._on_monitor_started)
+        events.subscribe(ev.EVENT_MONITOR_STOPPED, self._on_monitor_stopped)
+
+    def _on_db_connected(self, _message: dict[str, Any]) -> None:
+        """Forget the previous session before a new connection/baseline."""
+        self._accept_changes = False
+        self._clear_display_local()
+        self.status.configure(
+            text="متصل شد؛ برای ساخت baseline و نمایش تغییرات جدید، مانیتور را شروع کنید"
+        )
+
+    def _on_monitor_started(self, _message: dict[str, Any]) -> None:
+        # The first poll is a baseline and emits no changes.  Clear once more
+        # here so rows from an earlier run cannot be mixed with this run.
+        self._clear_display_local()
+        self._accept_changes = True
+        self._set_running(True)
+
+    def _on_monitor_stopped(self, _message: dict[str, Any]) -> None:
+        self._accept_changes = False
+        self._set_running(False)
 
     def _on_change(self, message: dict[str, Any]) -> None:
+        if not self._accept_changes:
+            return
         raw_event = message.get("event", message)
         event = raw_event if isinstance(raw_event, ChangeEvent) else ChangeEvent.from_dict(raw_event)
         self._display_events.append(event)
