@@ -31,6 +31,7 @@ from documentation.markdown_generator import (
     status_badge,
 )
 from documentation.version_manager import next_operation_path
+from monitoring.event_reader import latest_column_changes
 from recorder.operation_analyzer import OperationAnalysis
 
 _TEMPLATE_PATH = TEMPLATES_DIR / "operation.md"
@@ -125,22 +126,21 @@ def _tables_section(analysis: OperationAnalysis, mask: bool) -> str:
 
 
 def _values_section(analysis: OperationAnalysis, mask: bool) -> str:
-    """مقادیر قبل/بعد تمام ستون‌های قابل ثبت (طبق استاندارد طرح)."""
+    """مقادیر قبل/بعد فقط آخرین تغییر هر فیلد و رکورد."""
     rows = []
-    for event in analysis.related:
+    for event, change in latest_column_changes(analysis.related):
         key = event.key_display
         if mask:
             key = mask_text(key)
-        for change in event.changes:
-            old, new, column = change.old, change.new, change.column
-            if mask:
-                if is_sensitive_column(column):
-                    old = mask_value(old) if old is not None else None
-                    new = mask_value(new) if new is not None else None
-                else:
-                    old = mask_text(str(old)) if old is not None else None
-                    new = mask_text(str(new)) if new is not None else None
-            rows.append((event.table, event.operation, key, column, old, new))
+        old, new, column = change.old, change.new, change.column
+        if mask:
+            if is_sensitive_column(column):
+                old = mask_value(old) if old is not None else None
+                new = mask_value(new) if new is not None else None
+            else:
+                old = mask_text(str(old)) if old is not None else None
+                new = mask_text(str(new)) if new is not None else None
+        rows.append((event.table, event.operation, key, column, old, new))
     if not rows:
         return "_مقداری ثبت نشده است._"
     return md_table(
