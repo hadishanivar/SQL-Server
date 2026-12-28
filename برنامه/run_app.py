@@ -30,7 +30,7 @@ LOG_FILE = os.path.join(
 
 
 def resource_dir() -> str:
-    """Directory holding bundled templates/static (frozen) or the repo root."""
+    """Directory holding bundled templates/static (frozen) or the program folder."""
     if getattr(sys, "frozen", False):  # PyInstaller
         return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     return os.path.dirname(os.path.abspath(__file__))

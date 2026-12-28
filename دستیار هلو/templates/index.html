@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>دستیار هلو — ثبت کالا با چت و ویس</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">🤖</div>
+      <div>
+        <h1>دستیار هلو</h1>
+        <p>ثبت کالا در دیتابیس هلو با چت یا ویس — هوش مصنوعی فیلدها را پر می‌کند، تو فقط تأیید می‌کنی.</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="aiBadge" class="badge">هوش مصنوعی: …</span>
+      <span id="connBadge" class="badge badge-off">دیتابیس: وصل نیست</span>
+      <label class="tts-toggle" title="پاسخ‌های دستیار با صدا خوانده شود">
+        <input type="checkbox" id="ttsToggle"> 🔊 صدای دستیار
+      </label>
+    </div>
+  </header>
+
+  <section class="panel" id="connPanel">
+    <button type="button" class="panel-head" id="connToggle">
+      <span>🔌 اتصال به دیتابیس هلو (مثل برنامه اصلی)</span><span id="connChevron">▾</span>
+    </button>
+    <div class="conn-body" id="connBody">
+      <div class="grid-form">
+        <label>نام سرور <input id="cfgServer" value="." dir="ltr"></label>
+        <label>Instance <input id="cfgInstance" placeholder="SQLEXPRESS" dir="ltr"></label>
+        <label>پورت <input id="cfgPort" placeholder="1433" dir="ltr" inputmode="numeric"></label>
+        <label>دیتابیس <input id="cfgDatabase" value="Holoo1" dir="ltr"></label>
+        <label>روش ورود
+          <select id="cfgAuth">
+            <option value="windows" selected>Windows Authentication</option>
+            <option value="sql">SQL Server Authentication</option>
+          </select>
+        </label>
+        <label>درایور ODBC
+          <select id="cfgDriver">
+            <option value="ODBC Driver 17 for SQL Server" selected>ODBC Driver 17</option>
+            <option value="ODBC Driver 18 for SQL Server">ODBC Driver 18</option>
+          </select>
+        </label>
+        <label class="sql-only" hidden>نام کاربری SQL <input id="cfgUsername" dir="ltr"></label>
+        <label class="sql-only" hidden>رمز SQL <input id="cfgPassword" type="password" dir="ltr"></label>
+        <label class="check">
+          <input type="checkbox" id="cfgLegacy"> حالت سازگاری SQL Server 2008 (خاموش کردن رمزنگاری)
+        </label>
+      </div>
+      <div class="row-actions">
+        <button type="button" id="connectBtn" class="btn primary">تست اتصال و اتصال</button>
+        <span id="connStatus" class="status-text"></span>
+      </div>
+      <p class="hint">پیش‌فرض هلو: سرور «.» روی همان کامپیوتر، دیتابیس <span dir="ltr">Holoo1</span> و ورود با حساب Windows.</p>
+    </div>
+  </section>
+
+  <main class="layout">
+    <section class="chat-card panel">
+      <div class="chat-head">
+        <strong>💬 گفتگو با دستیار</strong>
+        <button type="button" id="resetBtn" class="btn ghost small">↺ کالای جدید از اول</button>
+      </div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <div id="chips" class="chips"></div>
+      <form id="composer" class="composer">
+        <button type="button" id="micBtn" class="btn mic" title="ویس (مرورگر Chrome لازم است)">🎤</button>
+        <textarea id="msgInput" rows="2" placeholder="بنویس یا بگو: «خودکار نوک مدادی، خرید پنجاه هزار، فروش شصت و پنج هزار، واحد عدد»"></textarea>
+        <button type="submit" class="btn primary" id="sendBtn">ارسال</button>
+      </form>
+      <p class="hint" id="voiceHint">با ویس فارسی (fa-IR) در Chrome صحبت کن؛ متن گفتار خودکار به دستیار فرستاده می‌شود. بدون میکروفون، تایپ کردن هم کار می‌کند.</p>
+    </section>
+
+    <aside class="form-card panel">
+      <div class="chat-head">
+        <strong>📦 پیش‌نمایش کالا (قبل از ثبت)</strong>
+        <button type="button" id="nextCodeBtn" class="btn ghost small" title="پیشنهاد کد بعدی از دیتابیس">🔢 کد بده</button>
+      </div>
+      <div id="warnings" class="warnings" hidden></div>
+      <div id="missingHint" class="missing-hint">اطلاعات لازم را در چت بگو یا در فرم پر کن.</div>
+      <form id="productForm" class="product-form"></form>
+      <div class="row-actions sticky-actions">
+        <button type="button" id="registerBtn" class="btn primary big">💾 ثبت کالا در دیتابیس هلو</button>
+      </div>
+      <p class="hint">ثبت فقط بعد از تأیید تو انجام می‌شود. قبل از ثبت، از دیتابیس بکاپ بگیر و برنامه هلو را ببند.</p>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
