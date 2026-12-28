@@ -1,4 +1,4 @@
-"""Generate app_icon.ico (and static/app_icon.ico) — run from repo root:
+"""Generate app_icon.ico (and static/app_icon.ico) — run from the program folder (برنامه):
     .venv/bin/python scripts/make_icon.py
 Pure Pillow, no other deps. The .ico is committed, so end users/build
 machines never need Pillow.
