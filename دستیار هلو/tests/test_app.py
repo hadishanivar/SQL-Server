@@ -279,3 +279,7 @@ class FrozenBuildSupportTests(unittest.TestCase):
         self.assertIn("LOCALAPPDATA", bat_text)
         self.assertIn("Inno Setup 6_is1", bat_text)
         self.assertIn("Inno Setup 7_is1", bat_text)
+        iss_text = open(os.path.join(base, "installer/HolooAssistant.iss"),
+                        encoding="utf-8").read()
+        # Inno 7 deprecates the plain "x64" architecture identifier.
+        self.assertIn("ArchitecturesInstallIn64BitMode=x64os", iss_text)
