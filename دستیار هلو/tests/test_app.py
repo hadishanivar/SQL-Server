@@ -272,3 +272,9 @@ class FrozenBuildSupportTests(unittest.TestCase):
                          encoding="utf-8").read()
         # waitress 3.x removed aio_compat; listing it makes PyInstaller log an ERROR.
         self.assertNotIn("aio_compat", spec_text)
+        bat_text = open(os.path.join(base, "packaging/build_exe.bat"),
+                        encoding="utf-8").read()
+        # Inno may be installed per-user or to a custom folder; the
+        # builder must search beyond Program Files.
+        self.assertIn("LOCALAPPDATA", bat_text)
+        self.assertIn("Inno Setup 6_is1", bat_text)
