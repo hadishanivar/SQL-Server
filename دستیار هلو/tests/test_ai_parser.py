@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ai_parser
-from product_fields import missing_required, warnings_for
+from product_fields import missing_required, suggested_sell_price, warnings_for
 
 
 class JalaliTests(unittest.TestCase):
@@ -131,6 +131,77 @@ class IntentAndDraftTests(unittest.TestCase):
     def test_local_engine_by_default(self):
         os.environ.pop("HOLOO_AI_API_KEY", None)
         os.environ.pop("OPENAI_API_KEY", None)
-        updates, engine = ai_parser.extract("فروش ۶۵ هزار", {})
+        updates, engine, action = ai_parser.extract("فروش ۶۵ هزار", {})
         self.assertEqual(engine, "local")
+        self.assertIsNone(action)
         self.assertEqual(updates["sell_price"], 65000)
+
+
+class V2FieldTests(unittest.TestCase):
+    """Fields corrected/confirmed by holoo-product-fields-db-map-2.md."""
+
+    def test_financial_tab_fields(self):
+        updates = ai_parser.extract_local(
+            "فروش ۶۵۰۰۰، درصد فروش ۱۵، درصد واسطه ۵، میانگین قیمت خرید ۵۵۰۰۰، "
+            "آخرین قیمت خرید ۴۵۰۰۰، فروش به ارز ۳، خرید به ارز ۲، شناسه کالا TAX-1099", {})
+        self.assertEqual(updates["sell_price"], 65000)       # not stolen by ارز/درصد phrases
+        self.assertEqual(updates["darsad_forush"], 15)
+        self.assertEqual(updates["darsad_porsant"], 5)
+        self.assertEqual(updates["avg_buy_price"], 55000)
+        self.assertEqual(updates["last_buy_price"], 45000)
+        self.assertEqual(updates["sell_dollar"], 3)
+        self.assertEqual(updates["buy_dollar"], 2)
+        self.assertEqual(updates["tax_id"], "TAX-1099")
+        self.assertNotEqual(updates.get("buy_price"), 55000)  # میانگین is not fixed buy
+
+    def test_carton_serial_transport_active(self):
+        updates = ai_parser.extract_local(
+            "تعداد در هر کارتن ۱۲، قیمت فروش کارتن ۳۸۰۰۰، موجودی کارتن ۱۵، "
+            "با سریال، هزینه حمل ۵۰۰۰، بصورت کلی، کالا فعال نباشه", {})
+        self.assertEqual(updates["karton_count"], 12)
+        self.assertEqual(updates["karton_sell_price"], 38000)
+        self.assertEqual(updates["karton_stock"], 15)
+        self.assertIs(updates["serial_usage"], True)
+        self.assertIs(updates["include_hazhaml"], True)
+        self.assertEqual(updates["transport_amount"], 5000)
+        self.assertEqual(updates["haz_select"], "1")
+        self.assertIs(updates["is_active"], False)
+        self.assertNotIn("sell_price", updates)  # قیمت کارتن is not the sell price
+
+    def test_suggested_sell_price(self):
+        product = {"last_buy_price": 45000, "darsad_forush": 15}
+        self.assertEqual(suggested_sell_price(product), 51750)
+        updates = ai_parser.extract_local(
+            "آخرین قیمت خرید ۴۵۰۰۰، درصد فروش ۱۵، قیمت فروش رو خودکار حساب کن", {})
+        self.assertEqual(updates["sell_price"], 51750)
+        # ...and a computable sell price satisfies the requirement
+        draft = {"name": "x", "code": "0101", "last_buy_price": 45000,
+                 "darsad_forush": 15, "unit_code": 1}
+        self.assertNotIn("sell_price", missing_required(draft, [{"code": 1, "name": "عدد"}]))
+
+    def test_register_instruction_with_specs_in_one_message(self):
+        updates = ai_parser.extract_local(
+            "بیا این کالا را با این مشخصات ثبت کن: قلم، کدش 0101006، فروش ۱۰ هزار، واحد عدد", {})
+        self.assertEqual(updates["name"], "قلم")
+        self.assertEqual(updates["code"], "0101006")
+        self.assertEqual(updates["sell_price"], 10000)
+        self.assertEqual(updates["unit_name"], "عدد")
+        self.assertEqual(ai_parser.detect_intent("بیا این کالا را ثبت کن")[0], "confirm")
+
+    def test_delete_intent(self):
+        kind, q = ai_parser.detect_intent("حذف کالا 0101003")
+        self.assertEqual(kind, "delete")
+        self.assertEqual(q, "0101003")
+        kind, q = ai_parser.detect_intent("حذف کن")
+        self.assertEqual(kind, "delete")
+        self.assertIsNone(q)
+
+    def test_clean_bool_and_select(self):
+        cleaned = ai_parser.clean_updates({
+            "is_active": "غیرفعال", "transport_method": "0",
+            "haz_select": "9", "serial_usage": True,
+        })
+        self.assertIs(cleaned["is_active"], False)
+        self.assertEqual(cleaned["transport_method"], "0")
+        self.assertNotIn("haz_select", cleaned)  # unobserved value rejected
+        self.assertIs(cleaned["serial_usage"], True)

@@ -13,17 +13,47 @@ memory only, like the main program.
 from __future__ import annotations
 
 import os
+import sys
 from threading import RLock
 from typing import Any
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, g, jsonify, render_template, request, send_file
 
 import ai_parser
 import db as holoo_db
 from product_fields import FIELDS, blank_product, missing_required, warnings_for
+from product_instructions import INSTRUCTIONS_MD, INSTRUCTIONS_TEXT
 
 app = Flask(__name__)
 app.config.update(JSON_SORT_KEYS=False, MAX_CONTENT_LENGTH=2 * 1024 * 1024)
+
+# Optional shared access token for server deployments (env HOLOO_ACCESS_TOKEN).
+# Local desktop use (the default) needs no token.  When set, every request
+# must carry it (header X-Access-Token, cookie, or ?token=... on first visit);
+# /api/health stays open for uptime checks.
+_ACCESS_TOKEN = os.environ.get("HOLOO_ACCESS_TOKEN", "").strip()
+
+
+@app.before_request
+def _token_gate():
+    if not _ACCESS_TOKEN or request.path == "/api/health":
+        return None
+    provided = (request.headers.get("X-Access-Token")
+                or request.args.get("token")
+                or request.cookies.get("holoo_token"))
+    if provided and provided == _ACCESS_TOKEN:
+        if request.args.get("token"):
+            g._set_token_cookie = True
+        return None
+    return jsonify(error="برای این دستیار رمز دسترسی لازم است.", needToken=True), 401
+
+
+@app.after_request
+def _token_cookie(response):
+    if getattr(g, "_set_token_cookie", False):
+        response.set_cookie("holoo_token", _ACCESS_TOKEN,
+                            max_age=30 * 24 * 3600, httponly=True, samesite="Lax")
+    return response
 
 _lock = RLock()
 _state: dict[str, Any] = {
@@ -34,6 +64,7 @@ _state: dict[str, Any] = {
     "expected": None,
     "awaiting_confirm": False,
     "asked_specs": False,
+    "awaiting_delete": None,
 }
 
 
@@ -62,6 +93,7 @@ def _draft_payload(extra: dict | None = None) -> dict:
         "ready": not missing,
         "warnings": warnings_for(draft),
         "awaitingConfirm": _state["awaiting_confirm"],
+        "awaitingDelete": _state.get("awaiting_delete") is not None,
         "connected": _state["config"] is not None,
         "ai": ai_parser.ai_status(),
     }
@@ -80,6 +112,7 @@ def _reset_draft() -> None:
     _state["expected"] = None
     _state["awaiting_confirm"] = False
     _state["asked_specs"] = False
+    _state["awaiting_delete"] = None
 
 
 def _field_label(key: str) -> str:
@@ -125,6 +158,12 @@ def _register(product: dict) -> dict:
     return holoo_db.insert_article(_state["config"], product, _units_or_none())
 
 
+def _do_delete(internal_code: str) -> dict:
+    if not _state["config"]:
+        raise RuntimeError("ابتدا اتصال به دیتابیس هلو را برقرار کنید (پنل اتصال بالای صفحه).")
+    return holoo_db.delete_article(_state["config"], internal_code)
+
+
 # --------------------------------------------------------------------------
 # Pages / static helpers
 # --------------------------------------------------------------------------
@@ -133,17 +172,38 @@ def home():
     return render_template("index.html")
 
 
+def _fonts_candidates() -> list[str]:
+    """Where the bundled Vazirmatn fonts live: dev tree or frozen build.
+
+    Dev:  ../برنامه/static/fonts (shared with the main program).
+    Frozen (PyInstaller): datas are bundled under the resource dir
+    (``fonts/`` next to templates/static, or in ``_internal/`` onedir).
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "..", "برنامه", "static", "fonts")]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        exe_dir = os.path.dirname(sys.executable)
+        candidates += [
+            os.path.join(meipass, "fonts"),
+            os.path.join(meipass, "_internal", "fonts"),
+            os.path.join(exe_dir, "fonts"),
+            os.path.join(exe_dir, "_internal", "fonts"),
+        ]
+    return candidates
+
+
 @app.get("/fonts/<path:filename>")
 def fonts(filename: str):
-    """Vazirmatn woff2 files reused from the main program (../برنامه/static/fonts)."""
+    """Vazirmatn woff2 files reused from the main program / bundled in the exe."""
     safe = os.path.basename(filename)
     if not safe.endswith(".woff2"):
         return jsonify(error="فونت پیدا نشد."), 404
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "برنامه",
-                        "static", "fonts", safe)
-    if not os.path.isfile(path):
-        return jsonify(error="فونت پیدا نشد."), 404
-    return send_file(path, mimetype="font/woff2")
+    for base in _fonts_candidates():
+        path = os.path.join(base, safe)
+        if os.path.isfile(path):
+            return send_file(path, mimetype="font/woff2")
+    return jsonify(error="فونت پیدا نشد."), 404
 
 
 @app.get("/api/health")
@@ -159,6 +219,31 @@ def fields():
 @app.get("/api/ai-status")
 def ai_status():
     return jsonify(ai_parser.ai_status())
+
+
+@app.post("/api/ai-settings")
+def update_ai_settings():
+    """Runtime AI settings from the UI (key stays server-side, in memory)."""
+    data = request.get_json(silent=True) or {}
+    with _lock:
+        status = ai_parser.set_ai_config(
+            api_key=data.get("apiKey") if "apiKey" in data else None,
+            base_url=str(data.get("baseUrl") or "").strip() or None,
+            model=str(data.get("model") or "").strip() or None,
+        )
+    return jsonify(status)
+
+
+@app.post("/api/ai-settings/test")
+def test_ai_settings():
+    result = ai_parser.test_ai_connection()
+    return jsonify(result), (200 if result.get("ok") else 502)
+
+
+@app.get("/api/instructions")
+def instructions():
+    """دستورالعمل رسمی برنامه (همان متنی که پرامپت هوش مصنوعی ابری هم می‌خواند)."""
+    return jsonify(text=INSTRUCTIONS_TEXT, markdown=INSTRUCTIONS_MD, fields=FIELDS)
 
 
 @app.get("/api/state")
@@ -299,7 +384,8 @@ def register_article():
         _append("assistant", "کالا با موفقیت در دیتابیس هلو ثبت شد:\n" +
                 "\n".join("• " + line for line in summary[:3]))
         _reset_draft()
-        return jsonify(saved=True, code=result["code"], name=result["name"],
+        return jsonify(saved=True, code=result["code"],
+                       internalCode=result.get("internalCode"), name=result["name"],
                        draft=blank_product())
 
 
@@ -329,6 +415,21 @@ def chat():
         def done(reply: str, **extra):
             _append("assistant", reply)
             return jsonify(_draft_payload({"reply": reply, **extra}))
+
+        def _execute_delete(done_fn, pending: dict):
+            try:
+                result = _do_delete(pending["internalCode"])
+            except ValueError as exc:
+                _state["awaiting_delete"] = None
+                return done_fn(f"حذف نشد: {exc}")
+            except Exception as exc:
+                _state["awaiting_delete"] = None
+                return done_fn(f"حذف انجام نشد: {exc}")
+            _state["awaiting_delete"] = None
+            return done_fn(
+                f"✅ کالا حذف شد: {result['name']} "
+                f"(کد نمایشی {result['code']}، کد داخلی {result['internalCode']})",
+                deletedCode=result["code"])
 
         if intent == "reset":
             _reset_draft()
@@ -374,36 +475,53 @@ def chat():
                      for r in results[:10]]
             return done("این کالاها پیدا شدن:\n" + "\n".join(lines))
 
+        if intent == "delete":
+            # Two-step delete: a bare confirm word while a delete is pending
+            # (or «حذف کن» with nothing after it) executes the deletion.
+            pending = _state.get("awaiting_delete")
+            if pending and not payload:
+                return _execute_delete(done, pending)
+            if not _state["config"]:
+                return done("برای حذف کالا باید به دیتابیس هلو وصل باشی؛ از پنل اتصال بالا وصل شو.")
+            if not payload:
+                return done("کد یا نام کالایی که باید حذف شود را بگو؛ مثلاً: حذف کالا 0101003")
+            try:
+                results = holoo_db.find_articles(_state["config"], payload)
+            except Exception as exc:
+                return done(f"جستجو برای حذف انجام نشد: {exc}")
+            if not results:
+                return done(f"کالایی با «{payload}» پیدا نکردم؛ چیزی حذف نشد.")
+            if len(results) > 1:
+                lines = [f"• کد نمایشی {r['code']} (داخلی {r.get('internalCode')}) — {r['name']}"
+                         for r in results[:10]]
+                return done("چند کالا پیدا شد؛ با کد دقیق مشخص کن کدام حذف شود:\n" + "\n".join(lines))
+            target = results[0]
+            _state["awaiting_delete"] = target
+            return done(
+                f"کالای «{target['name']}» (کد نمایشی {target['code']}، کد داخلی {target.get('internalCode')}) "
+                "برای حذف انتخاب شد.\n"
+                "⚠️ حذف فیزیکی است و از دیتابیس پاک می‌شود. برای حذف قطعی بگو «حذف کن» یا «مطمئنم»؛ "
+                "برای انصراف «لغو».")
+
+        if _state.get("awaiting_delete") and (
+                intent == "confirm" or "مطمئنم" in ai_parser.normalize(message)):
+            return _execute_delete(done, _state["awaiting_delete"])
+
         if intent == "cancel":
             _state["awaiting_confirm"] = False
+            _state["awaiting_delete"] = None
             _state["expected"] = None
-            return done("ثبت لغو شد؛ پیش‌نویس رو نگه داشتم. هر وقت خواستی اصلاحش کن یا بگو «ثبت کن».")
+            return done("لغو شد؛ چیزی ثبت یا حذف نشد. پیش‌نویس رو نگه داشتم؛ هر وقت خواستی اصلاحش کن یا بگو «ثبت کن».")
 
-        if intent == "confirm" and _state["awaiting_confirm"]:
-            product = _refresh_draft()
-            missing = missing_required(product, _units_or_none())
-            if missing:
-                _state["awaiting_confirm"] = False
-                question, expected = ai_parser.next_question(product, missing, _units_or_none())
-                _state["expected"] = expected
-                return done("هنوز این اطلاعات کم است:\n" + question)
-            try:
-                result = _register(product)
-            except ValueError as exc:
-                return done(f"ثبت نشد: {exc}\nمی‌تونی همین‌جا اصلاحش کنی؛ مثلاً کد جدید بده.")
-            except Exception as exc:
-                return done(f"ثبت انجام نشد: {exc}\nاتصال و دیتابیس رو بررسی کن، بعد دوباره «ثبت کن» بگو.")
-            saved_code = result["code"]
-            summary = ai_parser.summary_lines(product)
-            _reset_draft()
-            return done(
-                "✅ کالا در دیتابیس هلو ثبت شد:\n" + "\n".join("• " + line for line in summary[:4]) +
-                "\nبرای کالای بعدی نامش رو بگو.",
-                savedCode=saved_code)
-
-        # normal message: extract fields into the draft
-        updates, engine = ai_parser.extract(
+        # Normal message (also the register path): extract first, then act.
+        # «بیا این کالا را با این مشخصات ثبت کن: …» registers in this same
+        # turn when the specs are complete — the user's own instruction in
+        # the message is the confirmation (product_instructions قواعد عامل ۳).
+        registration_requested = intent == "confirm"
+        updates, engine, llm_action = ai_parser.extract(
             message, _state["draft"], _state["expected"], history)
+        if llm_action == "register":
+            registration_requested = True
         if updates:
             _state["draft"] = {**_state["draft"], **updates}
             _refresh_draft()
@@ -414,8 +532,33 @@ def chat():
             question, expected = ai_parser.next_question(_refresh_draft(), missing, _units_or_none())
             _state["expected"] = expected
             if updates:
-                return done(f"گرفتم: {_filled_text(updates)}\n{question}", engine=engine)
+                prefix = "گرفتم: " + _filled_text(updates)
+                if registration_requested:
+                    prefix += "\nهنوز برای ثبت این‌ها کم است:"
+                return done(f"{prefix}\n{question}", engine=engine)
+            if registration_requested:
+                return done(f"هنوز اطلاعات لازم کامل نیست؛ ثبت انجام نشد.\n{question}", engine=engine)
             return done(f"متوجه نشدم؛ دوباره بگو.\n{question}", engine=engine)
+
+        if registration_requested:
+            product = _refresh_draft()
+            try:
+                result = _register(product)
+            except ValueError as exc:
+                return done(f"ثبت نشد: {exc}\nمی‌تونی همین‌جا اصلاحش کنی؛ مثلاً کد جدید بده.", engine=engine)
+            except Exception as exc:
+                return done(f"ثبت انجام نشد: {exc}", engine=engine)
+            summary = ai_parser.summary_lines(product)
+            warns = warnings_for(product)
+            _reset_draft()
+            reply = ("✅ کالا در دیتابیس هلو ثبت شد:\n"
+                     + "\n".join("• " + line for line in summary[:5])
+                     + f"\nکد داخلی: {ai_parser.fa_digits(result.get('internalCode', ''))}")
+            if warns:
+                reply += "\n" + "\n".join("⚠️ " + w for w in warns)
+            reply += "\nبرای کالای بعدی نامش رو بگو."
+            return done(reply, engine=engine, savedCode=result["code"])
+
         return done(_ready_reply(), engine=engine)
 
 

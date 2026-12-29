@@ -1,0 +1,29 @@
+# دستیار هلو روی سرور — اجرا:
+#   cd دستیار هلو
+#   docker compose up -d --build
+# سپس: http://SERVER-IP:5005
+#
+# نکته اتصال به دیتابیس: روی سرور لینوکسی از داخل کانتینر با Windows
+# Authentication وصل نمی‌شویم؛ یا SQL Authentication بده، یا سرور
+# SQL Server را با TCP/IP در شبکه/فایروال در دسترس بگذار و در پنل
+# اتصال، نام سرور را IP بگذار. روی Docker Desktop ویندوز،
+# host.docker.internal به SQL همان کامپیوتر می‌رسد (اگر TCP/IP روشن باشد).
+services:
+  assistant:
+    build:
+      context: ..
+      dockerfile: دستیار هلو/Dockerfile
+    image: holoo-assistant
+    container_name: holoo-assistant
+    restart: unless-stopped
+    ports:
+      - "5005:5005"
+    environment:
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "5005"
+      # رمز دسترسی پنل (توصیه می‌شود روی سرور حتماً ست شود):
+      HOLOO_ACCESS_TOKEN: "${HOLOO_ACCESS_TOKEN:-}"
+      # هوش مصنوعی ابری (اختیاری؛ خالی = حالت محلی فارسی):
+      HOLOO_AI_API_KEY: "${HOLOO_AI_API_KEY:-}"
+      HOLOO_AI_BASE_URL: "${HOLOO_AI_BASE_URL:-https://api.openai.com/v1}"
+      HOLOO_AI_MODEL: "${HOLOO_AI_MODEL:-gpt-4o-mini}"

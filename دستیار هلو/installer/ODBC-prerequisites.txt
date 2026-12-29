@@ -1,0 +1,34 @@
+Holoo Assistant (دستیار هلو) — Prerequisites / پیش‌نیازها
+==========================================================
+
+ENGLISH
+-------
+This app connects to Microsoft SQL Server (the Holoo database) through ODBC.
+
+1. Install the ODBC driver (one of):
+   - ODBC Driver 17 for SQL Server  (recommended)
+   - ODBC Driver 18 for SQL Server
+   Download (official Microsoft):
+   https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server
+
+2. Use the 64-bit driver (the packaged app is 64-bit).
+
+3. Connection defaults for Holoo: server "." (this computer),
+   database "Holoo1", Windows Authentication. On another server,
+   set the server to its IP/name and usually use SQL Authentication.
+
+4. The app stores its log in:  %LOCALAPPDATA%\HolooAssistant\app.log
+   It only writes to the database AFTER your explicit confirmation
+   in chat (product registration / confirmed delete), inside a
+   transaction. Always back up the Holoo database first and close
+   the Holoo program before registering products directly.
+
+فارسی
+-----
+این برنامه از طریق ODBC به SQL Server (دیتابیس هلو) وصل می‌شود.
+
+۱. یکی از درایورهای ODBC Driver 17 یا 18 for SQL Server نسخه ۶۴ بیتی را نصب کنید.
+۲. تنظیم پیش‌فرض اتصال: سرور «.» (همین کامپیوتر)، دیتابیس Holoo1، ورود Windows.
+   روی سرور دیگر، آدرس سرور را IP بگذارید و معمولاً از SQL Authentication استفاده کنید.
+۳. برنامه فقط بعد از تأیید صریح شما در چت داخل دیتابیس می‌نویسد (ثبت کالا).
+   قبل از ثبت حتماً از دیتابیس بکاپ بگیرید و برنامه هلو را ببندید.

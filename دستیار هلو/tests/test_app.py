@@ -5,7 +5,9 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import ai_parser
 import app as webapp
+import run_app
 from product_fields import blank_product
 
 UNITS = [{"code": 1, "name": "عدد", "few": 1}, {"code": 2, "name": "بسته", "few": 1}]
@@ -20,6 +22,7 @@ def reset_state():
         "expected": None,
         "awaiting_confirm": False,
         "asked_specs": False,
+        "awaiting_delete": None,
     })
 
 
@@ -92,6 +95,50 @@ class ChatFlowTests(unittest.TestCase):
             res = self.client.post("/api/chat", json={"message": "جستجو کالاي نمونه"}).get_json()
         self.assertIn("0101003", res["reply"])
 
+    def test_register_instruction_in_same_message_registers(self):
+        # «بیا این کالا را با این مشخصات ثبت کن: …» — the AI does the whole
+        # job in one turn (product_instructions قواعد عامل ۳).
+        with mock.patch.object(webapp.holoo_db, "insert_article",
+                               return_value={"code": "0101006", "internalCode": "0101004", "name": "قلم"}) as ins:
+            res = self.client.post("/api/chat", json={
+                "message": "بیا این کالا را با این مشخصات ثبت کن: قلم، کدش 0101006، فروش ۱۰ هزار، واحد عدد"})
+        data = res.get_json()
+        self.assertEqual(data.get("savedCode"), "0101006")
+        ins.assert_called_once()
+        product = ins.call_args.args[1]
+        self.assertEqual(product["code"], "0101006")
+        self.assertEqual(product["sell_price"], 10000)
+
+    def test_register_instruction_incomplete_does_not_register(self):
+        with mock.patch.object(webapp.holoo_db, "insert_article") as ins:
+            res = self.client.post("/api/chat", json={
+                "message": "بیا این کالا را ثبت کن: قلم، فروش ۱۰ هزار"})
+        data = res.get_json()
+        self.assertNotIn("savedCode", data)
+        ins.assert_not_called()
+        self.assertIn("code", data["missing"])
+
+    def test_delete_is_two_step(self):
+        found = [{"internalCode": "0101003", "code": "0101003", "name": "کالاي نمونه", "sellPrice": 65000}]
+        with mock.patch.object(webapp.holoo_db, "find_articles", return_value=found), \
+             mock.patch.object(webapp.holoo_db, "delete_article",
+                               return_value={"internalCode": "0101003", "code": "0101003", "name": "کالاي نمونه"}) as dele:
+            r1 = self.client.post("/api/chat", json={"message": "حذف کالا 0101003"}).get_json()
+            self.assertTrue(r1["awaitingDelete"])
+            dele.assert_not_called()
+            r2 = self.client.post("/api/chat", json={"message": "حذف کن"}).get_json()
+        self.assertEqual(r2.get("deletedCode"), "0101003")
+        dele.assert_called_once()
+        self.assertEqual(dele.call_args.args[1], "0101003")
+
+    def test_instructions_endpoint(self):
+        res = self.client.get("/api/instructions")
+        self.assertEqual(res.status_code, 200)
+        text = res.get_json()["text"]
+        self.assertIn("A_Code_C", text)
+        self.assertIn("ArticlePrice", text)
+        self.assertIn("IncField", text)
+
     def test_code_suggestion_sets_draft(self):
         self.client.post("/api/chat", json={"message": "قلم جدید"})
         with mock.patch.object(webapp.holoo_db, "suggest_next_code", return_value="0101009"):
@@ -133,3 +180,91 @@ class ManualDraftAndRegisterTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(data["database"], "Holoo1")  # sensible default
         self.assertEqual(len(data["units"]), 2)
+
+
+class AiSettingsTests(unittest.TestCase):
+    def setUp(self):
+        reset_state()
+        ai_parser.reset_ai_config()
+        self.client = webapp.app.test_client()
+
+    def tearDown(self):
+        ai_parser.reset_ai_config()
+
+    def test_save_settings_cloud_without_key_leak(self):
+        res = self.client.post("/api/ai-settings", json={
+            "apiKey": "sk-secret", "baseUrl": "https://example.com/v1/", "model": "m1"})
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["configured"])
+        self.assertEqual(data["model"], "m1")
+        self.assertEqual(data["baseUrl"], "https://example.com/v1")
+        self.assertNotIn("sk-secret", res.get_data(as_text=True))
+        status = self.client.get("/api/ai-status").get_json()
+        self.assertEqual(status["mode"], "cloud")
+
+    def test_clear_key_back_to_local(self):
+        self.client.post("/api/ai-settings", json={"apiKey": "sk-secret"})
+        res = self.client.post("/api/ai-settings", json={"apiKey": ""})
+        self.assertEqual(res.get_json()["mode"], "local")
+        self.assertFalse(res.get_json()["configured"])
+
+    def test_test_endpoint_without_key_reports_error(self):
+        res = self.client.post("/api/ai-settings/test", json={})
+        self.assertEqual(res.status_code, 502)
+        self.assertFalse(res.get_json()["ok"])
+
+
+class AccessTokenTests(unittest.TestCase):
+    def setUp(self):
+        reset_state()
+        webapp._ACCESS_TOKEN = "secret42"
+        self.client = webapp.app.test_client()
+
+    def tearDown(self):
+        webapp._ACCESS_TOKEN = os.environ.get("HOLOO_ACCESS_TOKEN", "").strip()
+
+    def test_health_stays_open(self):
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
+
+    def test_state_requires_token(self):
+        res = self.client.get("/api/state")
+        self.assertEqual(res.status_code, 401)
+        self.assertTrue(res.get_json()["needToken"])
+
+    def test_header_token_ok(self):
+        res = self.client.get("/api/state", headers={"X-Access-Token": "secret42"})
+        self.assertEqual(res.status_code, 200)
+
+    def test_query_token_sets_cookie(self):
+        self.assertEqual(self.client.get("/api/state?token=secret42").status_code, 200)
+        self.assertEqual(self.client.get("/api/state").status_code, 200)
+
+
+class FrozenBuildSupportTests(unittest.TestCase):
+    """Support for the PyInstaller/Inno installer build (packaging/)."""
+
+    def test_fonts_candidates_include_dev_fonts_dir(self):
+        candidates = webapp._fonts_candidates()
+        self.assertTrue(candidates)
+        self.assertTrue(any(os.path.isfile(os.path.join(c, "Vazirmatn-Regular.woff2"))
+                            for c in candidates))
+
+    def test_run_app_ports_default_range(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("APP_PORT", None)
+            ports = run_app.candidate_ports()
+        self.assertEqual(ports[0], 5005)
+        self.assertIn(5014, ports)
+
+    def test_run_app_ports_env_override_and_host(self):
+        with mock.patch.dict(os.environ, {"APP_PORT": "6000", "APP_HOST": "0.0.0.0"}):
+            self.assertEqual(run_app.candidate_ports(), [6000])
+            self.assertEqual(run_app.bind_host(), "0.0.0.0")
+
+    def test_installer_files_exist(self):
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in ("installer/holoo_assistant.spec", "installer/HolooAssistant.iss",
+                    "installer/app_icon.ico", "installer/ODBC-prerequisites.txt",
+                    "packaging/build_exe.bat", "ساخت-فایل-نصبی.bat"):
+            self.assertTrue(os.path.isfile(os.path.join(base, rel)), rel)
