@@ -54,8 +54,55 @@ def _odbc_escape(value) -> str:
 # --------------------------------------------------------------------------
 # Connection (same style as the main program)
 # --------------------------------------------------------------------------
+# Preferred SQL Server ODBC drivers, newest first (auto-detection order).
+SQLSERVER_DRIVERS_PREFERENCE = [
+    "ODBC Driver 18 for SQL Server",
+    "ODBC Driver 17 for SQL Server",
+    "ODBC Driver 13 for SQL Server",
+    "SQL Server Native Client 11.0",
+    "Microsoft SQL Server Native Client 10.0",
+    "SQL Server",
+]
+DEFAULT_DRIVER = "ODBC Driver 17 for SQL Server"
+
+
+def installed_odbc_drivers() -> list[str]:
+    """ODBC drivers registered on this machine ([] when pyodbc is absent)."""
+    try:
+        import pyodbc
+
+        return [str(name) for name in pyodbc.drivers()]
+    except Exception:
+        return []
+
+
+def resolve_driver(config: dict) -> str:
+    """Pick the configured driver if installed, else the best installed one.
+
+    The packaged app is 64-bit, so only 64-bit drivers are visible to it.
+    When nothing suitable is installed we fall back to the configured
+    name; the connection then fails with a clear IM002 explanation
+    (see get_connection).
+    """
+    wanted = str(config.get("driver") or "").strip()
+    installed = installed_odbc_drivers()
+    if installed:
+        if wanted:
+            for name in installed:
+                if name.lower() == wanted.lower():
+                    return name
+        for preferred in SQLSERVER_DRIVERS_PREFERENCE:
+            for name in installed:
+                if name.lower() == preferred.lower():
+                    return name
+        sql_drivers = [n for n in installed if "sql" in n.lower()]
+        if sql_drivers:
+            return sql_drivers[0]
+    return wanted or DEFAULT_DRIVER
+
+
 def connection_string(config: dict, database: str | None = None) -> str:
-    driver = config.get("driver", "ODBC Driver 17 for SQL Server")
+    driver = resolve_driver(config)
     server = str(config.get("server") or ".").strip()
     if config.get("instance"):
         server = f"{server}\\{str(config['instance']).strip()}"
@@ -86,7 +133,21 @@ def get_connection(config: dict, database: str | None = None):
         raise RuntimeError(
             "ماژول pyodbc یا درایور ODBC نصب نیست. راهنمای نصب در README برنامه است."
         ) from exc
-    return pyodbc.connect(connection_string(config, database), autocommit=False)
+    try:
+        return pyodbc.connect(connection_string(config, database), autocommit=False)
+    except pyodbc.Error as exc:
+        message = str(exc)
+        if "IM002" in message or "Data source name not found" in message:
+            installed = installed_odbc_drivers()
+            found = "، ".join(installed) if installed else "هیچ‌کدام"
+            raise RuntimeError(
+                "درایور ODBC مایکروسافت برای SQL Server روی این سیستم نصب نیست یا پیدا نشد "
+                "(خطای IM002). برنامه ۶۴ بیتی است؛ باید «ODBC Driver 17» یا «ODBC Driver 18 "
+                "for SQL Server» نسخهٔ ۶۴ بیتی نصب باشد (درایور ۳۲ بیتی توسط این برنامه دیده "
+                "نمی‌شود). درایورهای نصب‌شدهٔ فعلی: " + found +
+                ". راهنمای نصب: فایل ODBC-prerequisites.txt داخل نصاب برنامه."
+            ) from exc
+        raise
 
 
 def test_connection(config: dict) -> dict:

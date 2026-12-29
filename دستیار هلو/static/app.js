@@ -150,8 +150,34 @@ function collectForm() {
   return out;
 }
 
+function fillDriverOptions(drivers, resolved) {
+  const sel = $("cfgDriver");
+  if (!sel || !drivers) return; // drivers are only sent with state payloads
+  const wanted = resolved || sel.value;
+  const list = drivers.length ? drivers : [sel.value];
+  const ordered = [
+    ...list.filter((d) => /sql server/i.test(d)),
+    ...list.filter((d) => !/sql server/i.test(d)),
+  ];
+  sel.innerHTML = "";
+  for (const name of ordered) {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name.replace(" for SQL Server", "");
+    sel.appendChild(opt);
+  }
+  if (ordered.includes(wanted)) sel.value = wanted;
+  const hint = $("driverHint");
+  if (hint) {
+    hint.textContent = drivers.length
+      ? "درایور انتخاب‌شده: " + sel.value
+      : "درایور ODBCـی روی سیستم پیدا نشد؛ ODBC Driver 17 یا 18 نسخهٔ ۶۴ بیتی نصب کنید.";
+  }
+}
+
 function applyDraft(payload) {
   if (!payload || !payload.draft) return;
+  fillDriverOptions(payload.drivers, payload.resolvedDriver);
   const draft = payload.draft;
   for (const f of fieldsDef) {
     if (f.kind === "unit") continue;

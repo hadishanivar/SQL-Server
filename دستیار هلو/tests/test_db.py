@@ -251,3 +251,32 @@ class InsertTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 db.delete_article({"database": "Holoo1"}, "9999999")
         self.assertEqual(fake.deletes, [])
+
+
+class ResolveDriverTests(unittest.TestCase):
+    """IM002 fix: auto-pick an installed SQL Server ODBC driver."""
+
+    def test_keeps_configured_when_installed(self):
+        with mock.patch.object(db, "installed_odbc_drivers",
+                               return_value=["ODBC Driver 17 for SQL Server",
+                                             "ODBC Driver 18 for SQL Server"]):
+            self.assertEqual(db.resolve_driver({"driver": "ODBC Driver 17 for SQL Server"}),
+                             "ODBC Driver 17 for SQL Server")
+
+    def test_falls_back_to_installed_newer_driver(self):
+        with mock.patch.object(db, "installed_odbc_drivers",
+                               return_value=["ODBC Driver 18 for SQL Server"]):
+            self.assertEqual(db.resolve_driver({"driver": "ODBC Driver 17 for SQL Server"}),
+                             "ODBC Driver 18 for SQL Server")
+
+    def test_falls_back_to_default_when_unknown(self):
+        with mock.patch.object(db, "installed_odbc_drivers", return_value=[]):
+            self.assertEqual(db.resolve_driver({"driver": "ODBC Driver 17 for SQL Server"}),
+                             "ODBC Driver 17 for SQL Server")
+            self.assertEqual(db.resolve_driver({}), db.DEFAULT_DRIVER)
+
+    def test_connection_string_uses_resolved_driver(self):
+        with mock.patch.object(db, "installed_odbc_drivers",
+                               return_value=["SQL Server Native Client 11.0"]):
+            text = db.connection_string({"driver": "ODBC Driver 17 for SQL Server"})
+        self.assertIn("DRIVER={SQL Server Native Client 11.0}", text)
