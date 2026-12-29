@@ -1,0 +1,9 @@
+.git
+**/__pycache__
+**/*.pyc
+**/.venv
+**/.build-venv
+برنامه/dist
+برنامه/build
+installer/Output
+دستیار هلو/دستیار-هلو-آماده-سرور.zip

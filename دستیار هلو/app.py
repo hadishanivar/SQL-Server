@@ -16,7 +16,7 @@ import os
 from threading import RLock
 from typing import Any
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, g, jsonify, render_template, request, send_file
 
 import ai_parser
 import db as holoo_db
@@ -25,6 +25,34 @@ from product_instructions import INSTRUCTIONS_MD, INSTRUCTIONS_TEXT
 
 app = Flask(__name__)
 app.config.update(JSON_SORT_KEYS=False, MAX_CONTENT_LENGTH=2 * 1024 * 1024)
+
+# Optional shared access token for server deployments (env HOLOO_ACCESS_TOKEN).
+# Local desktop use (the default) needs no token.  When set, every request
+# must carry it (header X-Access-Token, cookie, or ?token=... on first visit);
+# /api/health stays open for uptime checks.
+_ACCESS_TOKEN = os.environ.get("HOLOO_ACCESS_TOKEN", "").strip()
+
+
+@app.before_request
+def _token_gate():
+    if not _ACCESS_TOKEN or request.path == "/api/health":
+        return None
+    provided = (request.headers.get("X-Access-Token")
+                or request.args.get("token")
+                or request.cookies.get("holoo_token"))
+    if provided and provided == _ACCESS_TOKEN:
+        if request.args.get("token"):
+            g._set_token_cookie = True
+        return None
+    return jsonify(error="برای این دستیار رمز دسترسی لازم است.", needToken=True), 401
+
+
+@app.after_request
+def _token_cookie(response):
+    if getattr(g, "_set_token_cookie", False):
+        response.set_cookie("holoo_token", _ACCESS_TOKEN,
+                            max_age=30 * 24 * 3600, httponly=True, samesite="Lax")
+    return response
 
 _lock = RLock()
 _state: dict[str, Any] = {
@@ -169,6 +197,25 @@ def fields():
 @app.get("/api/ai-status")
 def ai_status():
     return jsonify(ai_parser.ai_status())
+
+
+@app.post("/api/ai-settings")
+def update_ai_settings():
+    """Runtime AI settings from the UI (key stays server-side, in memory)."""
+    data = request.get_json(silent=True) or {}
+    with _lock:
+        status = ai_parser.set_ai_config(
+            api_key=data.get("apiKey") if "apiKey" in data else None,
+            base_url=str(data.get("baseUrl") or "").strip() or None,
+            model=str(data.get("model") or "").strip() or None,
+        )
+    return jsonify(status)
+
+
+@app.post("/api/ai-settings/test")
+def test_ai_settings():
+    result = ai_parser.test_ai_connection()
+    return jsonify(result), (200 if result.get("ok") else 502)
 
 
 @app.get("/api/instructions")

@@ -5,6 +5,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import ai_parser
 import app as webapp
 from product_fields import blank_product
 
@@ -178,3 +179,62 @@ class ManualDraftAndRegisterTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(data["database"], "Holoo1")  # sensible default
         self.assertEqual(len(data["units"]), 2)
+
+
+class AiSettingsTests(unittest.TestCase):
+    def setUp(self):
+        reset_state()
+        ai_parser.reset_ai_config()
+        self.client = webapp.app.test_client()
+
+    def tearDown(self):
+        ai_parser.reset_ai_config()
+
+    def test_save_settings_cloud_without_key_leak(self):
+        res = self.client.post("/api/ai-settings", json={
+            "apiKey": "sk-secret", "baseUrl": "https://example.com/v1/", "model": "m1"})
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["configured"])
+        self.assertEqual(data["model"], "m1")
+        self.assertEqual(data["baseUrl"], "https://example.com/v1")
+        self.assertNotIn("sk-secret", res.get_data(as_text=True))
+        status = self.client.get("/api/ai-status").get_json()
+        self.assertEqual(status["mode"], "cloud")
+
+    def test_clear_key_back_to_local(self):
+        self.client.post("/api/ai-settings", json={"apiKey": "sk-secret"})
+        res = self.client.post("/api/ai-settings", json={"apiKey": ""})
+        self.assertEqual(res.get_json()["mode"], "local")
+        self.assertFalse(res.get_json()["configured"])
+
+    def test_test_endpoint_without_key_reports_error(self):
+        res = self.client.post("/api/ai-settings/test", json={})
+        self.assertEqual(res.status_code, 502)
+        self.assertFalse(res.get_json()["ok"])
+
+
+class AccessTokenTests(unittest.TestCase):
+    def setUp(self):
+        reset_state()
+        webapp._ACCESS_TOKEN = "secret42"
+        self.client = webapp.app.test_client()
+
+    def tearDown(self):
+        webapp._ACCESS_TOKEN = os.environ.get("HOLOO_ACCESS_TOKEN", "").strip()
+
+    def test_health_stays_open(self):
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
+
+    def test_state_requires_token(self):
+        res = self.client.get("/api/state")
+        self.assertEqual(res.status_code, 401)
+        self.assertTrue(res.get_json()["needToken"])
+
+    def test_header_token_ok(self):
+        res = self.client.get("/api/state", headers={"X-Access-Token": "secret42"})
+        self.assertEqual(res.status_code, 200)
+
+    def test_query_token_sets_cookie(self):
+        self.assertEqual(self.client.get("/api/state?token=secret42").status_code, 200)
+        self.assertEqual(self.client.get("/api/state").status_code, 200)

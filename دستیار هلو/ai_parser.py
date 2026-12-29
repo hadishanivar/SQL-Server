@@ -639,15 +639,73 @@ def clean_updates(raw: dict, keep_none: bool = False) -> dict:
 # --------------------------------------------------------------------------
 # Optional cloud LLM (OpenAI-compatible)
 # --------------------------------------------------------------------------
+def _env_ai_config() -> dict:
+    return {
+        "api_key": os.environ.get("HOLOO_AI_API_KEY") or os.environ.get("OPENAI_API_KEY") or "",
+        "base_url": (os.environ.get("HOLOO_AI_BASE_URL") or "https://api.openai.com/v1").rstrip("/"),
+        "model": os.environ.get("HOLOO_AI_MODEL") or "gpt-4o-mini",
+    }
+
+
+# Runtime AI config: starts from environment, editable from the UI
+# (POST /api/ai-settings).  The key is never returned to the browser.
+_AI_CONFIG: dict = _env_ai_config()
+
+
+def set_ai_config(api_key: str | None = None, base_url: str | None = None,
+                  model: str | None = None) -> dict:
+    if api_key is not None:
+        _AI_CONFIG["api_key"] = str(api_key).strip()
+    if base_url:
+        _AI_CONFIG["base_url"] = str(base_url).strip().rstrip("/")
+    if model:
+        _AI_CONFIG["model"] = str(model).strip()
+    return ai_status()
+
+
+def reset_ai_config() -> dict:
+    _AI_CONFIG.update(_env_ai_config())
+    return ai_status()
+
+
 def llm_configured() -> bool:
-    return bool(os.environ.get("HOLOO_AI_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    return bool(_AI_CONFIG.get("api_key"))
 
 
 def ai_status() -> dict:
     if llm_configured():
-        return {"mode": "cloud", "model": os.environ.get("HOLOO_AI_MODEL", "gpt-4o-mini")}
-    return {"mode": "local", "model": None,
-            "hint": "پردازش محلی فارسی فعال است؛ برای هوش مصنوعی ابری متغیر HOLOO_AI_API_KEY را تنظیم کنید."}
+        return {"mode": "cloud", "model": _AI_CONFIG["model"],
+                "baseUrl": _AI_CONFIG["base_url"], "configured": True}
+    return {"mode": "local", "model": None, "configured": False,
+            "hint": "پردازش محلی فارسی فعال است؛ برای هوش مصنوعی ابری از پنل «اتصال هوش مصنوعی» کلید API را وارد کنید."}
+
+
+def test_ai_connection() -> dict:
+    """One tiny chat-completions ping. Returns {ok, model, latencyMs|error}."""
+    if not llm_configured():
+        return {"ok": False, "error": "کلید API وارد نشده است؛ حالت محلی فعال است."}
+    import time
+    payload = {
+        "model": _AI_CONFIG["model"],
+        "temperature": 0,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "ping"}],
+    }
+    req = urllib.request.Request(
+        _AI_CONFIG["base_url"] + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {_AI_CONFIG['api_key']}"},
+        method="POST",
+    )
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": f"اتصال به هوش مصنوعی برقرار نشد: {exc}"}
+    return {"ok": True, "model": _AI_CONFIG["model"],
+            "latencyMs": int((time.monotonic() - started) * 1000)}
 
 
 def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> tuple[dict, str | None] | None:
@@ -656,11 +714,11 @@ def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> 
     Returns (updates, action) where action is register|ask|search|delete|None,
     or None on any failure (caller falls back to the local parser).
     """
-    api_key = os.environ.get("HOLOO_AI_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    api_key = _AI_CONFIG.get("api_key") or ""
     if not api_key:
         return None
-    base = os.environ.get("HOLOO_AI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.environ.get("HOLOO_AI_MODEL", "gpt-4o-mini")
+    base = _AI_CONFIG["base_url"]
+    model = _AI_CONFIG["model"]
     field_desc = [
         {"key": f["key"], "label": f["label"], "kind": f["kind"]}
         for f in FIELDS

@@ -27,13 +27,32 @@ function toast(text, isErr = false) {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  const tok = localStorage.getItem("holooToken");
+  if (tok) headers["X-Access-Token"] = tok;
+  const fetchOptions = { ...options, headers };
+  delete fetchOptions._retried;
+  const res = await fetch(path, fetchOptions);
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.needToken && !options._retried) {
+    const entered = prompt("رمز دسترسی دستیار هلو را وارد کنید:");
+    if (entered) {
+      localStorage.setItem("holooToken", entered);
+      return api(path, { ...options, _retried: true });
+    }
+  }
   if (!res.ok) throw new Error(data.error || `خطای ${res.status}`);
   return data;
+}
+
+function updateAiBadge(ai) {
+  const badge = $("aiBadge");
+  if (!ai) return;
+  badge.textContent = ai.mode === "cloud"
+    ? `هوش مصنوعی ابری: ${ai.model}`
+    : "هوش مصنوعی محلی فارسی (بدون کلید)";
+  if (ai.baseUrl) $("aiBaseUrl").value = ai.baseUrl;
+  if (ai.model) $("aiModel").value = ai.model;
 }
 
 function bubble(role, text) {
@@ -341,6 +360,65 @@ $("connectBtn").addEventListener("click", async () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* AI settings panel                                                   */
+/* ------------------------------------------------------------------ */
+$("aiToggle").addEventListener("click", () => {
+  const body = $("aiBody");
+  body.hidden = !body.hidden;
+  $("aiChevron").textContent = body.hidden ? "▾" : "▴";
+});
+
+const AI_PRESETS = {
+  openai: { baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+};
+$("aiProvider").addEventListener("change", (e) => {
+  const preset = AI_PRESETS[e.target.value];
+  if (!preset) return;
+  $("aiBaseUrl").value = preset.baseUrl;
+  $("aiModel").value = preset.model;
+});
+
+function aiStatusText(text, ok) {
+  const el = $("aiStatus");
+  el.textContent = text;
+  el.className = "status-text " + (ok ? "ok" : "err");
+}
+
+$("aiSaveBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/ai-settings", {
+      method: "POST",
+      body: JSON.stringify({
+        apiKey: $("aiKey").value,
+        baseUrl: $("aiBaseUrl").value,
+        model: $("aiModel").value,
+      }),
+    });
+    updateAiBadge(data);
+    $("aiKey").value = "";
+    aiStatusText(data.configured ? `هوش مصنوعی ابری فعال شد ✅ مدل: ${data.model}` : "حالت محلی فعال است.", true);
+  } catch (err) { aiStatusText(err.message, false); }
+});
+
+$("aiLocalBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/ai-settings", { method: "POST", body: JSON.stringify({ apiKey: "" }) });
+    updateAiBadge(data);
+    $("aiKey").value = "";
+    aiStatusText("حالت محلی (بدون کلید) فعال است.", true);
+  } catch (err) { aiStatusText(err.message, false); }
+});
+
+$("aiTestBtn").addEventListener("click", async () => {
+  aiStatusText("در حال تست اتصال هوش مصنوعی…", true);
+  try {
+    const data = await api("/api/ai-settings/test", { method: "POST", body: "{}" });
+    aiStatusText(`اتصال هوش مصنوعی برقرار است ✅ مدل ${data.model} — حدود ${data.latencyMs} میلی‌ثانیه`, true);
+  } catch (err) { aiStatusText(err.message, false); }
+});
+
+/* ------------------------------------------------------------------ */
 /* Register / next code                                                */
 /* ------------------------------------------------------------------ */
 $("registerBtn").addEventListener("click", async () => {
@@ -388,10 +466,7 @@ $("nextCodeBtn").addEventListener("click", async () => {
   }
   try {
     const st = await api("/api/state");
-    const ai = st.ai || {};
-    $("aiBadge").textContent = ai.mode === "cloud"
-      ? `هوش مصنوعی ابری: ${ai.model}`
-      : "هوش مصنوعی محلی فارسی (بدون کلید)";
+    updateAiBadge(st.ai || {});
     connected = !!st.connected;
     if (connected) setConnected(true, "متصل است ✅");
     for (const m of st.messages || []) bubble(m.role === "user" ? "user" : "assistant", m.text);

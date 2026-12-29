@@ -44,11 +44,27 @@ def port_free(port: int) -> bool:
             return False
 
 
+def candidate_ports() -> list[int]:
+    """APP_PORT (server deployments) wins; otherwise scan the 5005-5014 range."""
+    env_port = os.environ.get("APP_PORT", "").strip()
+    if env_port:
+        try:
+            return [int(env_port)]
+        except ValueError:
+            pass
+    return list(PORT_RANGE)
+
+
 def pick_port() -> int | None:
-    for port in PORT_RANGE:
+    for port in candidate_ports():
         if port_free(port):
             return port
     return None
+
+
+def bind_host() -> str:
+    """Loopback by default (desktop); APP_HOST=0.0.0.0 for server deployments."""
+    return os.environ.get("APP_HOST", "").strip() or "127.0.0.1"
 
 
 def make_app():
@@ -71,17 +87,18 @@ def main() -> int:
     setup_logging()
     logging.info("starting %s", APP_NAME)
     port = pick_port()
+    host = bind_host()
     if port is None:
         logging.info("ports busy, opening existing instance")
-        webbrowser.open("http://127.0.0.1:5005")
+        webbrowser.open(f"http://127.0.0.1:{candidate_ports()[0]}")
         return 0
     url = f"http://127.0.0.1:{port}"
     flask_app = make_app()
     if not os.environ.get("NO_BROWSER"):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    logging.info("serving at %s", url)
+    logging.info("serving at %s (bind %s)", url, host)
     try:
-        serve(flask_app, "127.0.0.1", port)
+        serve(flask_app, host, port)
     except KeyboardInterrupt:
         logging.info("interrupted, bye")
     return 0

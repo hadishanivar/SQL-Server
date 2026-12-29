@@ -60,6 +60,33 @@
     </div>
   </section>
 
+  <section class="panel" id="aiPanel">
+    <button type="button" class="panel-head" id="aiToggle">
+      <span>🤖 اتصال هوش مصنوعی (اختیاری — بدون کلید هم حالت محلی کار می‌کند)</span><span id="aiChevron">▾</span>
+    </button>
+    <div class="conn-body" id="aiBody" hidden>
+      <div class="grid-form">
+        <label>ارائه‌دهنده
+          <select id="aiProvider">
+            <option value="openai">OpenAI</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="custom">سازگار با OpenAI (دلخواه)</option>
+          </select>
+        </label>
+        <label>کلید API <input id="aiKey" type="password" dir="ltr" placeholder="sk-..." autocomplete="off"></label>
+        <label>آدرس پایه (Base URL) <input id="aiBaseUrl" dir="ltr" value="https://api.openai.com/v1"></label>
+        <label>مدل <input id="aiModel" dir="ltr" value="gpt-4o-mini"></label>
+      </div>
+      <div class="row-actions">
+        <button type="button" id="aiSaveBtn" class="btn primary">ذخیره تنظیمات هوش مصنوعی</button>
+        <button type="button" id="aiTestBtn" class="btn">تست اتصال هوش مصنوعی</button>
+        <button type="button" id="aiLocalBtn" class="btn ghost">حالت محلی (بدون کلید)</button>
+        <span id="aiStatus" class="status-text"></span>
+      </div>
+      <p class="hint">کلید فقط در حافظهٔ همین سرور می‌ماند و به مرورگر برگردانده نمی‌شود. بدون کلید، تجزیه‌کنندهٔ فارسی محلی (آفلاین) کار می‌کند؛ با کلید، مدل ابری طبق دستورالعمل رسمی برنامه (`PRODUCT_INSTRUCTIONS.md`) فیلدها را استخراج و اکشن ثبت/سؤال/جستجو/حذف را مشخص می‌کند. برای سرور، می‌توانی همین مقادیر را با متغیرهای محیطی `HOLOO_AI_API_KEY` و `HOLOO_AI_BASE_URL` و `HOLOO_AI_MODEL` هم بدهی.</p>
+    </div>
+  </section>
+
   <main class="layout">
     <section class="chat-card panel">
       <div class="chat-head">
