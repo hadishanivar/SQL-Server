@@ -96,6 +96,8 @@ def _draft_payload(extra: dict | None = None) -> dict:
         "awaitingDelete": _state.get("awaiting_delete") is not None,
         "connected": _state["config"] is not None,
         "ai": ai_parser.ai_status(),
+        "drivers": holoo_db.installed_odbc_drivers(),
+        "resolvedDriver": holoo_db.resolve_driver(_state["config"] or {}),
     }
     if extra:
         payload.update(extra)

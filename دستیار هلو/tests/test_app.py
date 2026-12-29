@@ -241,6 +241,21 @@ class AccessTokenTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/state").status_code, 200)
 
 
+class DriverStateTests(unittest.TestCase):
+    """IM002 fix: state payload reports installed/resolved ODBC drivers."""
+
+    def setUp(self):
+        reset_state()
+        self.client = webapp.app.test_client()
+
+    def test_state_reports_installed_and_resolved_drivers(self):
+        with mock.patch.object(webapp.holoo_db, "installed_odbc_drivers",
+                               return_value=["ODBC Driver 18 for SQL Server"]):
+            data = self.client.get("/api/state").get_json()
+        self.assertEqual(data["drivers"], ["ODBC Driver 18 for SQL Server"])
+        self.assertEqual(data["resolvedDriver"], "ODBC Driver 18 for SQL Server")
+
+
 class FrozenBuildSupportTests(unittest.TestCase):
     """Support for the PyInstaller/Inno installer build (packaging/)."""
 
