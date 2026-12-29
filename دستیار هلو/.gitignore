@@ -1,4 +1,8 @@
 .venv/
+.build-venv/
 __pycache__/
 *.pyc
 *.zip
+build/
+dist/
+installer/Output/

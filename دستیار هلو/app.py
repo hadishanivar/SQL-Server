@@ -13,6 +13,7 @@ memory only, like the main program.
 from __future__ import annotations
 
 import os
+import sys
 from threading import RLock
 from typing import Any
 
@@ -171,17 +172,38 @@ def home():
     return render_template("index.html")
 
 
+def _fonts_candidates() -> list[str]:
+    """Where the bundled Vazirmatn fonts live: dev tree or frozen build.
+
+    Dev:  ../برنامه/static/fonts (shared with the main program).
+    Frozen (PyInstaller): datas are bundled under the resource dir
+    (``fonts/`` next to templates/static, or in ``_internal/`` onedir).
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "..", "برنامه", "static", "fonts")]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        exe_dir = os.path.dirname(sys.executable)
+        candidates += [
+            os.path.join(meipass, "fonts"),
+            os.path.join(meipass, "_internal", "fonts"),
+            os.path.join(exe_dir, "fonts"),
+            os.path.join(exe_dir, "_internal", "fonts"),
+        ]
+    return candidates
+
+
 @app.get("/fonts/<path:filename>")
 def fonts(filename: str):
-    """Vazirmatn woff2 files reused from the main program (../برنامه/static/fonts)."""
+    """Vazirmatn woff2 files reused from the main program / bundled in the exe."""
     safe = os.path.basename(filename)
     if not safe.endswith(".woff2"):
         return jsonify(error="فونت پیدا نشد."), 404
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "برنامه",
-                        "static", "fonts", safe)
-    if not os.path.isfile(path):
-        return jsonify(error="فونت پیدا نشد."), 404
-    return send_file(path, mimetype="font/woff2")
+    for base in _fonts_candidates():
+        path = os.path.join(base, safe)
+        if os.path.isfile(path):
+            return send_file(path, mimetype="font/woff2")
+    return jsonify(error="فونت پیدا نشد."), 404
 
 
 @app.get("/api/health")

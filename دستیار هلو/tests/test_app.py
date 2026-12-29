@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ai_parser
 import app as webapp
+import run_app
 from product_fields import blank_product
 
 UNITS = [{"code": 1, "name": "عدد", "few": 1}, {"code": 2, "name": "بسته", "few": 1}]
@@ -238,3 +239,32 @@ class AccessTokenTests(unittest.TestCase):
     def test_query_token_sets_cookie(self):
         self.assertEqual(self.client.get("/api/state?token=secret42").status_code, 200)
         self.assertEqual(self.client.get("/api/state").status_code, 200)
+
+
+class FrozenBuildSupportTests(unittest.TestCase):
+    """Support for the PyInstaller/Inno installer build (packaging/)."""
+
+    def test_fonts_candidates_include_dev_fonts_dir(self):
+        candidates = webapp._fonts_candidates()
+        self.assertTrue(candidates)
+        self.assertTrue(any(os.path.isfile(os.path.join(c, "Vazirmatn-Regular.woff2"))
+                            for c in candidates))
+
+    def test_run_app_ports_default_range(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("APP_PORT", None)
+            ports = run_app.candidate_ports()
+        self.assertEqual(ports[0], 5005)
+        self.assertIn(5014, ports)
+
+    def test_run_app_ports_env_override_and_host(self):
+        with mock.patch.dict(os.environ, {"APP_PORT": "6000", "APP_HOST": "0.0.0.0"}):
+            self.assertEqual(run_app.candidate_ports(), [6000])
+            self.assertEqual(run_app.bind_host(), "0.0.0.0")
+
+    def test_installer_files_exist(self):
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in ("installer/holoo_assistant.spec", "installer/HolooAssistant.iss",
+                    "installer/app_icon.ico", "installer/ODBC-prerequisites.txt",
+                    "packaging/build_exe.bat"):
+            self.assertTrue(os.path.isfile(os.path.join(base, rel)), rel)

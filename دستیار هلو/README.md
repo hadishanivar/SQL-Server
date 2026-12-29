@@ -101,6 +101,18 @@ python app.py
 
 > ⚠️ **قبل از ثبت از دیتابیس بکاپ بگیر و برنامه هلو را ببند.** تغییر مستقیم در جدول بدون هماهنگی با هلو ممکن است گزارش‌ها را ناسازگار کند (هشدار خود راهنمای فیلدها). ثبت فقط با گفتن «ثبت کن» یا دکمهٔ ثبت انجام می‌شود و پیش‌نمایش قبلش قابل ویرایش است.
 
+## ساخت فایل نصبی (Setup.exe) برای ویندوز
+
+دستیار هلو مثل برنامه اصلی با **PyInstaller + Inno Setup** بسته‌بندی می‌شود؛ کاربر نهایی به Python نیاز ندارد (فقط درایور ODBC — فایل `ODBC-prerequisites.txt` داخل نصاب گذاشته شده):
+
+1. روی ویندوز، وارد پوشه `دستیار هلو` شو و **`packaging\build_exe.bat`** را دوبار کلیک کن (Python 3.10+ لازم است؛ محیط بیلد، وابستگی‌ها و PyInstaller خودکار نصب می‌شوند).
+2. خروجی‌ها:
+   - **نسخه قابل‌حمل:** `dist\HolooAssistant\HolooAssistant.exe` — پوشه `dist\HolooAssistant` را کپی کن، همان‌جا اجرا می‌شود (بدون نصب).
+   - **فایل نصبی:** اگر [Inno Setup 6](https://jrsoftware.org/isinfo.php) نصب باشد، اسکریپت خودش `installer\Output\HolooAssistant-Setup.exe` را هم می‌سازد؛ نصب برای همان کاربر (بدون Administrator)، با میانبرهای استارت/دسکتاپ و اجرای خودکار بعد از نصب.
+3. بعد از نصب، کافی است «Holoo Assistant» را از استارت باز کنی؛ برنامه روی `127.0.0.1` (پورت آزاد 5005 تا 5014) بالا می‌آید و مرورگر را باز می‌کند. لاگ در `%LOCALAPPDATA%\HolooAssistant\app.log` است.
+
+تنظیمات هر کاربر (اتصال دیتابیس، کلید هوش مصنوعی) فقط در حافظه برنامه‌اند و با هر بار اجرا باید در پنل‌ها وارد شوند — مثل نسخه پایتونی؛ در نصب هم چیزی روی دیسک ذخیره نمی‌شود.
+
 ## روی سرور (ویندوز یا لینوکس/Docker)
 
 برنامه برای اجرا روی سرور آماده است؛ فقط دقت کن دستیار به دیتابیس هلو وصل می‌شود، پس سرور باید به SQL Server دسترسی شبکه‌ای داشته باشد (روی همان کامپیوتر هلو، یا شبکه داخلی با TCP/IP روشن — برای حالت سروری معمولاً SQL Authentication لازم است، چون Windows Authentication از کانتینر/سیستم دیگر کار نمی‌کند).
@@ -147,6 +159,8 @@ APP_HOST=0.0.0.0 APP_PORT=5005 HOLOO_ACCESS_TOKEN=یک-رمز-قوی python run_
 ├── templates/index.html  static/app.js  static/app.css   رابط چت/ویس/فرم
 ├── run_windows.bat  run_server.bat  run_app.py  requirements.txt
 ├── Dockerfile  docker-compose.yml   استقرار روی سرور (Docker / ویندوز)
+├── installer/                 ساخت Setup.exe (Inno Setup + آیکون + پیش‌نیاز ODBC)
+└── packaging/build_exe.bat    بیلد یک‌کلیکی Portable EXE و Setup روی ویندوز
 ├── holoo-product-fields-db-map.md    نقشه فیلدها — نسخه ۱
 ├── holoo-product-fields-db-map-2.md  نقشه فیلدها — نسخه ۲ (ملاک، با تایپ واقعی + پیوست ساخت برنامه §۱۴)
 └── tests/                    تست‌های استخراج فارسی، دیتابیس و جریان چت تا ثبت/حذف

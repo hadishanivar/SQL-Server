@@ -70,7 +70,13 @@ def bind_host() -> str:
 def make_app():
     import app as app_module
 
-    return app_module.app
+    flask_app = app_module.app
+    if getattr(sys, "frozen", False):
+        # Bundled templates/static live in the PyInstaller resource dir.
+        base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        flask_app.template_folder = os.path.join(base, "templates")
+        flask_app.static_folder = os.path.join(base, "static")
+    return flask_app
 
 
 def serve(flask_app, host: str, port: int) -> None:
