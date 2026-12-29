@@ -280,3 +280,34 @@ class ResolveDriverTests(unittest.TestCase):
                                return_value=["SQL Server Native Client 11.0"]):
             text = db.connection_string({"driver": "ODBC Driver 17 for SQL Server"})
         self.assertIn("DRIVER={SQL Server Native Client 11.0}", text)
+
+    def _fake_pyodbc(self, message):
+        fake = mock.Mock()
+
+        class FakeError(Exception):
+            pass
+
+        fake.Error = FakeError
+        fake.drivers.return_value = []
+
+        def boom(*args, **kwargs):
+            raise FakeError(message)
+
+        fake.connect.side_effect = boom
+        return fake
+
+    def test_im002_message_is_friendly_persian(self):
+        fake = self._fake_pyodbc("[IM002] Data source name not found")
+        with mock.patch.dict(sys.modules, {"pyodbc": fake}):
+            with self.assertRaises(RuntimeError) as ctx:
+                db.get_connection({"server": ".", "database": "Holoo1"})
+        self.assertIn("IM002", str(ctx.exception))
+
+    def test_08001_message_is_friendly_persian(self):
+        fake = self._fake_pyodbc("[08001] Login timeout expired; Server is not found")
+        with mock.patch.dict(sys.modules, {"pyodbc": fake}):
+            with self.assertRaises(RuntimeError) as ctx:
+                db.get_connection({"server": ".", "database": "Holoo1"})
+        text = str(ctx.exception)
+        self.assertIn("08001", text)
+        self.assertIn("Instance", text)
