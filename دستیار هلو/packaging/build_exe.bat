@@ -57,6 +57,9 @@ if not defined ISCC (
 if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
 if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
 if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
+if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 7_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
+if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 7_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
+if not defined ISCC for /f "tokens=1,2*" %%a in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 7_is1" /v InstallLocation 2^>nul') do if /i "%%b"=="REG_SZ" set "ISCC_DIR=%%c"
 if not defined ISCC if defined ISCC_DIR if exist "%ISCC_DIR%\ISCC.exe" set "ISCC=%ISCC_DIR%\ISCC.exe"
 if defined ISCC (
   echo Found Inno Setup compiler: %ISCC%
