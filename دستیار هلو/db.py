@@ -147,6 +147,21 @@ def get_connection(config: dict, database: str | None = None):
                 "نمی‌شود). درایورهای نصب‌شدهٔ فعلی: " + found +
                 ". راهنمای نصب: فایل ODBC-prerequisites.txt داخل نصاب برنامه."
             ) from exc
+        if ("08001" in message or "Login timeout" in message
+                or "Error Locating Server" in message
+                or "Server is not found" in message
+                or "network-related" in message):
+            raise RuntimeError(
+                "سرور SQL Server پیدا نشد یا در دسترس نیست (خطای 08001). این موارد را چک کنید: "
+                "۱) سرویس SQL Server روی کامپیوتر سرور باید Running باشد (services.msc) و برای "
+                "Instanceـهای نام‌دار، سرویس SQL Server Browser هم روشن باشد. "
+                "۲) نام سرور و Instance در تنظیمات دقیقاً همان باشد که برنامه هلو استفاده می‌کند "
+                "(پیش‌فرض: سرور «.» روی همین کامپیوتر؛ برای SQLEXPRESS نام Instance را هم وارد کنید). "
+                "۳) در SQL Server Configuration Manager پروتکل‌های TCP/IP و Named Pipes آن Instance "
+                "فعال باشند. ۴) اگر سرور روی کامپیوتر دیگری است: فایروال/پورت 1433 باز باشد و معمولاً "
+                "باید با SQL Authentication وارد شوید. ۵) برای SQL Server 2008 قدیمی، تیک "
+                "«حالت سازگاری SQL Server 2008» را در تنظیمات بزنید."
+            ) from exc
         raise
 
 
