@@ -266,5 +266,5 @@ class FrozenBuildSupportTests(unittest.TestCase):
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for rel in ("installer/holoo_assistant.spec", "installer/HolooAssistant.iss",
                     "installer/app_icon.ico", "installer/ODBC-prerequisites.txt",
-                    "packaging/build_exe.bat"):
+                    "packaging/build_exe.bat", "ساخت-فایل-نصبی.bat"):
             self.assertTrue(os.path.isfile(os.path.join(base, rel)), rel)

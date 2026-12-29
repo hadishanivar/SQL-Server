@@ -105,7 +105,7 @@ python app.py
 
 دستیار هلو مثل برنامه اصلی با **PyInstaller + Inno Setup** بسته‌بندی می‌شود؛ کاربر نهایی به Python نیاز ندارد (فقط درایور ODBC — فایل `ODBC-prerequisites.txt` داخل نصاب گذاشته شده):
 
-1. روی ویندوز، وارد پوشه `دستیار هلو` شو و **`packaging\build_exe.bat`** را دوبار کلیک کن (Python 3.10+ لازم است؛ محیط بیلد، وابستگی‌ها و PyInstaller خودکار نصب می‌شوند).
+1. روی ویندوز، وارد پوشه `دستیار هلو` شو و **`ساخت-فایل-نصبی.bat`** (در ریشهٔ همین پوشه) را دوبار کلیک کن — این میانبر `packaging\build_exe.bat` را اجرا می‌کند (Python 3.10+ لازم است؛ محیط بیلد، وابستگی‌ها و PyInstaller خودکار نصب می‌شوند).
 2. خروجی‌ها:
    - **نسخه قابل‌حمل:** `dist\HolooAssistant\HolooAssistant.exe` — پوشه `dist\HolooAssistant` را کپی کن، همان‌جا اجرا می‌شود (بدون نصب).
    - **فایل نصبی:** اگر [Inno Setup 6](https://jrsoftware.org/isinfo.php) نصب باشد، اسکریپت خودش `installer\Output\HolooAssistant-Setup.exe` را هم می‌سازد؛ نصب برای همان کاربر (بدون Administrator)، با میانبرهای استارت/دسکتاپ و اجرای خودکار بعد از نصب.
