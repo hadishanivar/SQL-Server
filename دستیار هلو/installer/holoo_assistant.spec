@@ -17,7 +17,9 @@ datas = [
     (os.path.join(ROOT, "..", "برنامه", "static", "fonts"), "fonts"),
 ]
 hidden = ["pyodbc"]
-for extra in ("waitress", "waitress.adjustments", "waitress.aio_compat"):
+# NOTE: the asyncio-compat helper module was removed in waitress 3.x;
+# listing it as a hidden import makes PyInstaller print a harmless ERROR.
+for extra in ("waitress", "waitress.adjustments"):
     hidden.append(extra)
 
 a = Analysis(

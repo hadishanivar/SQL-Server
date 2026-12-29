@@ -268,3 +268,7 @@ class FrozenBuildSupportTests(unittest.TestCase):
                     "installer/app_icon.ico", "installer/ODBC-prerequisites.txt",
                     "packaging/build_exe.bat", "ساخت-فایل-نصبی.bat"):
             self.assertTrue(os.path.isfile(os.path.join(base, rel)), rel)
+        spec_text = open(os.path.join(base, "installer/holoo_assistant.spec"),
+                         encoding="utf-8").read()
+        # waitress 3.x removed aio_compat; listing it makes PyInstaller log an ERROR.
+        self.assertNotIn("aio_compat", spec_text)
