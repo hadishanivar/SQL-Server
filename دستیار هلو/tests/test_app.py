@@ -278,3 +278,4 @@ class FrozenBuildSupportTests(unittest.TestCase):
         # builder must search beyond Program Files.
         self.assertIn("LOCALAPPDATA", bat_text)
         self.assertIn("Inno Setup 6_is1", bat_text)
+        self.assertIn("Inno Setup 7_is1", bat_text)
