@@ -23,7 +23,8 @@ import re
 import urllib.request
 from datetime import date
 
-from product_fields import ALLOWED_KEYS, COLUMN_MAXLEN, FIELDS, FIELD_BY_KEY
+from product_fields import ALLOWED_KEYS, COLUMN_MAXLEN, FIELDS, FIELD_BY_KEY, suggested_sell_price
+from product_instructions import INSTRUCTIONS_TEXT
 
 # --------------------------------------------------------------------------
 # Text normalisation / Persian numbers
@@ -122,7 +123,13 @@ _AMOUNT_ANYWHERE_DIGITS = re.compile(r"\d[\d,]*\s*(هزار|میلیون)?")
 
 
 def find_amount(text: str, keywords: list[str], skip_prefixes: tuple[str, ...] = ()) -> int | None:
-    """Amount following any keyword (first match wins)."""
+    """Amount following any keyword (first match wins).
+
+    ``skip_prefixes`` marks longer field names that merely contain the
+    keyword («فروش کارتن» must not be read as the generic sell price,
+    «خرید به ارز» must not be read as the buy price): occurrences preceded
+    by, or immediately followed by, such a phrase are skipped.
+    """
     for kw in keywords:
         start = 0
         while True:
@@ -130,7 +137,9 @@ def find_amount(text: str, keywords: list[str], skip_prefixes: tuple[str, ...] =
             if idx < 0:
                 break
             before = text[max(0, idx - 14):idx]
-            if any(p in before for p in skip_prefixes):
+            after = text[idx + len(kw): idx + len(kw) + 16].lstrip()
+            if any(p in before for p in skip_prefixes) or \
+                    any(after.startswith(p) for p in skip_prefixes):
                 start = idx + len(kw)
                 continue
             value = _amount_at_start(text[idx + len(kw): idx + len(kw) + 60])
@@ -333,7 +342,42 @@ def extract_local(text_raw: str, current: dict | None = None,
         start = next((i for i in range(1, 11) if not current.get(f"spec{i}")), 1)
         updates.update(parse_specs_block(text, start))
 
-    # --- money fields (min/max first; generic فروش must not steal them) ---
+    # --- specific money/percent fields FIRST (generic فروش/خرید must not
+    # steal amounts belonging to میانگین/آخرین خرید, ارز, درصد فروش,
+    # قیمت کارتن — map2 §3) ---
+    v = find_amount(text, ["میانگین قیمت خرید", "میانگین خرید", "قیمت میانگین"])
+    if v is not None:
+        updates["avg_buy_price"] = v
+    v = find_amount(text, ["آخرین قیمت خرید", "آخرین خرید"])
+    if v is not None:
+        updates["last_buy_price"] = v
+    v = find_amount(text, ["فروش به ارز", "قیمت فروش به ارز", "فروش ارزی"])
+    if v is not None:
+        updates["sell_dollar"] = v
+    v = find_amount(text, ["خرید به ارز", "قیمت خرید به ارز", "خرید ارزی"])
+    if v is not None:
+        updates["buy_dollar"] = v
+    v = find_amount(text, ["درصد فروش", "درصد فروشی", "درصدفروش"])
+    if v is not None and v <= 100:
+        updates["darsad_forush"] = v
+    v = find_amount(text, ["درصد واسطه", "درصد پورسانت", "پورسانت"])
+    if v is not None and v <= 100:
+        updates["darsad_porsant"] = v
+    v = find_amount(text, ["قیمت فروش کارتن", "فروش کارتن", "قیمت کارتن"])
+    if v is not None:
+        updates["karton_sell_price"] = v
+    v = find_amount(text, ["موجودی کارتن"])
+    if v is not None:
+        updates["karton_stock"] = v
+    v = find_amount(text, ["تعداد در هر کارتن", "در هر کارتن", "تعداد کارتن"])
+    if v is not None:
+        updates["karton_count"] = v
+    else:
+        m = re.search(r"کارتن\s*(?:را|:|=)?\s*(\d+)\s*تایی", text)
+        if m:
+            updates["karton_count"] = int(m.group(1))
+
+    # --- sell/buy price bounds (min/max before generic فروش) ---
     v = find_amount(text, ["حداقل فروش", "حداقل قیمت فروش", "کمترین فروش"])
     if v is not None:
         updates["min_price"] = v
@@ -341,12 +385,20 @@ def extract_local(text_raw: str, current: dict | None = None,
     if v is not None:
         updates["max_price"] = v
     v = find_amount(text, ["قیمت فروش", "فروشش", "فروش", "به قیمت", "با قیمت"],
-                    skip_prefixes=("حداقل", "حداکثر", "بیشترین", "کمترین"))
+                    skip_prefixes=("حداقل", "حداکثر", "بیشترین", "کمترین",
+                                   "درصد", "به ارز", "کارتن", "میانگین", "آخرین"))
     if v is not None:
         updates["sell_price"] = v
-    v = find_amount(text, ["قیمت خرید", "خریدش", "خرید", "به خرید", "خرید ثابت"])
+    v = find_amount(text, ["قیمت خرید", "خریدش", "خرید", "به خرید", "خرید ثابت"],
+                    skip_prefixes=("میانگین", "آخرین", "به ارز", "درصد", "کارتن"))
     if v is not None:
         updates["buy_price"] = v
+
+    # --- auto sell price request («قیمت فروش رو خودکار حساب کن») ---
+    if "خودکار" in text and "فروش" in text and "sell_price" not in updates:
+        suggested = suggested_sell_price({**current, **updates})
+        if suggested is not None:
+            updates["sell_price"] = suggested
 
     # --- percent fields ---
     v = find_amount(text, ["مالیات", "لیوی"])
@@ -355,6 +407,46 @@ def extract_local(text_raw: str, current: dict | None = None,
     v = find_amount(text, ["عوارض"])
     if v is not None and v <= 100:
         updates["scot"] = v
+
+    # --- tax id (شناسه کالا/خدمت -> A_codeIdTax; must contain a digit) ---
+    m = re.search(r"شناسه(?: کالا| خدمت| کالا/خدمت)?\s*(?:را|:|=)?\s*([A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)", text)
+    if m:
+        updates["tax_id"] = m.group(1)
+
+    # --- carton stock / initial stock quantity ---
+    if "karton_stock" not in updates:
+        m = re.search(r"(?:تعداد|موجودی)\s*(?:اولیه\s*)?(?:را|:|=)?\s*(\d+)", text)
+        if m and "کارتن" not in text[max(0, m.start() - 12): m.end() + 12] \
+                and "قیمت" not in text[max(0, m.start() - 16): m.start()]:
+            updates["stock_qty"] = int(m.group(1))
+
+    # --- serial usage ---
+    if any(p in text for p in ("بدون سریال", "سریال نمی")):
+        updates["serial_usage"] = False
+    elif any(p in text for p in ("سریال اجباری", "اجباری از سریال", "با سریال")):
+        updates["serial_usage"] = True
+
+    # --- transport cost (هزینه حمل) ---
+    if "حمل" in text:
+        if any(p in text for p in ("بدون هزینه حمل", "هزینه حمل نمی", "حمل نمیخوام", "حمل نمی خواهم")):
+            updates["include_hazhaml"] = False
+        else:
+            v = find_amount(text, ["مبلغ هزینه حمل", "هزینه حمل", "حمل"])
+            if v is not None:
+                updates["transport_amount"] = v
+                updates["include_hazhaml"] = True
+            if "درصدی" in text:
+                updates["transport_method"] = "0"  # TypePay=0 confirmed in tests
+                updates["include_hazhaml"] = True
+            if "بصورت کلی" in text or "به صورت کلی" in text:
+                updates["haz_select"] = "1"  # HazArtSelect=1 confirmed in tests
+                updates["include_hazhaml"] = True
+
+    # --- active flag (green/red switch in Holoo = IsActive) ---
+    if re.search(r"غیرفعال|فعال نباشه|فعالش نکن", text):
+        updates["is_active"] = False
+    elif re.search(r"فعالش کن|کالا فعال|فعال باشد", text):
+        updates["is_active"] = True
 
     # --- code ---
     m = re.search(r"کد(?:\s*(?:کالا|ش|آن|کارتن))?\s*(?:را|:|=)?\s*([A-Za-z0-9_-]{2,})", text)
@@ -422,7 +514,7 @@ def extract_local(text_raw: str, current: dict | None = None,
         updates["unit_name"] = unit_name
 
     # --- name ---
-    seg = _segment_after(text, ["به نام کالا", "به نام محصول", "به نام", "نام کالا", "اسم کالا", "نامش", "اسمش", "نام", "اسم"])
+    seg = _segment_after(text, ["ثبتش کن", "ثبت کن", "به نام کالا", "به نام محصول", "به نام", "نام کالا", "اسم کالا", "نامش", "اسمش", "نام", "اسم"])
     if seg:
         seg = re.sub(r"\s*(را|است)$", "", seg).strip()
         if seg and len(seg) <= 12:
@@ -442,6 +534,8 @@ def extract_local(text_raw: str, current: dict | None = None,
         first = re.split(r"\s+(?:خرید|فروش|با قیمت|به قیمت|کدش|کد کالا|کد)(?:\s|:|$)", first)[0]
         cand = first.strip(" :=-")
         cand = re.sub(r"^(کالای جدید|محصول جدید|یه کالای جدید|یک کالای جدید|کالا|محصول|ثبت کن|ثبت)\s*[:\-]?\s*", "", cand)
+        cand = re.sub(r"\s*(را\s*)?(ثبت کن|ثبتش کن|ثبتش|ثبت).*$", "", cand)
+        cand = re.sub(r"^(بیا\s*)?(این کالا|کالا|این محصول|محصول)\s*(را\s*)?", "", cand)
         cand = re.sub(r"\s*(را|است)$", "", cand).strip()
         bad = ("قیمت", "فروش", "خرید", "مالیات", "عوارض", "مشخصات", "واحد")
         if (cand and 1 <= len(cand.split()) <= 7 and not re.search(r"\d", cand)
@@ -503,6 +597,24 @@ def clean_updates(raw: dict, keep_none: bool = False) -> dict:
             if keep_none:
                 out[key] = None
             continue
+        if kind == "bool":
+            if isinstance(value, bool):
+                out[key] = value
+            elif isinstance(value, str):
+                v = normalize(value).strip()
+                if v in ("1", "true", "بله", "آره", "فعال", "دارد"):
+                    out[key] = True
+                elif v in ("0", "false", "نه", "خیر", "غیرفعال", "ندارد"):
+                    out[key] = False
+            elif isinstance(value, (int, float)):
+                out[key] = bool(value)
+            continue
+        if kind == "select":
+            v = str(value).strip()
+            valid = {str(o[0]) for o in field.get("options", [])}
+            if v in valid and v != "":
+                out[key] = v
+            continue
         if kind in ("money", "percent", "number") or key == "unit_code":
             digits = re.sub(r"[^0-9,\-]", "", normalize(str(value)))
             try:
@@ -538,8 +650,12 @@ def ai_status() -> dict:
             "hint": "پردازش محلی فارسی فعال است؛ برای هوش مصنوعی ابری متغیر HOLOO_AI_API_KEY را تنظیم کنید."}
 
 
-def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> dict | None:
-    """Ask an OpenAI-compatible chat model for field updates. None on failure."""
+def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> tuple[dict, str | None] | None:
+    """Ask an OpenAI-compatible chat model for field updates + action.
+
+    Returns (updates, action) where action is register|ask|search|delete|None,
+    or None on any failure (caller falls back to the local parser).
+    """
     api_key = os.environ.get("HOLOO_AI_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not api_key:
         return None
@@ -550,13 +666,12 @@ def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> 
         for f in FIELDS
     ]
     system = (
-        "تو دستیار ثبت کالای نرم‌افزار حسابداری هلو هستی. از پیام کاربر (فارسی، گفتاری یا تایپی) "
-        "فقط فیلدهایی را که کاربر گفته استخراج کن و فقط یک JSON object برگردان؛ بدون هیچ متن اضافه‌ای. "
-        "کلیدها فقط از این فهرست باشند: " + json.dumps(field_desc, ensure_ascii=False) + ". "
-        "کلید unit_name هم برای نام واحد مجاز است (مثل «عدد»، «بسته»). "
-        "قیمت‌ها را به عدد صحیح (تومان) برگردان؛ اعداد فارسی و کلمه‌ای را تبدیل کن "
-        "(«شصت و پنج هزار» = 65000). تاریخ را به formato YYYY-MM-DD میلادی برگردان و تاریخ شمسی را تبدیل کن. "
-        "فیلدهایی که کاربر نگفته را نیاور. اگر چیزی را مطمئن نیستی نیاور."
+        INSTRUCTIONS_TEXT
+        + "\n\nفهرست کلیدهای مجاز updates: " + json.dumps(field_desc, ensure_ascii=False)
+        + ". کلید unit_name هم برای نام واحد مجاز است (مثل «عدد»، «بسته»). "
+        "فقط JSON برگردان: {\"updates\": {...}, \"action\": \"register\"|\"ask\"|\"search\"|\"delete\"|null}. "
+        "action فقط وقتی register است که کاربر صریحاً ثبت خواسته باشد؛ وقتی اطلاعات لازم ناقص است ask؛ "
+        "جستجو search؛ حذف delete. فیلدهایی که کاربر نگفته را نیاور و اگر مطمئن نیستی چیزی را حدس نزن."
     )
     payload = {
         "model": model,
@@ -585,22 +700,32 @@ def extract_llm(text: str, current: dict, history: list[dict] | None = None) -> 
         parsed = json.loads(content)
     except (ValueError, TypeError):
         return None
-    cleaned = clean_updates(parsed)
-    return cleaned or None
+    if isinstance(parsed, dict) and isinstance(parsed.get("updates"), dict):
+        raw_updates = parsed["updates"]
+        action = parsed.get("action") if parsed.get("action") in ("register", "ask", "search", "delete") else None
+    elif isinstance(parsed, dict):
+        raw_updates, action = parsed, None
+    else:
+        return None
+    cleaned = clean_updates(raw_updates)
+    if not cleaned and action is None:
+        return None
+    return cleaned, action
 
 
 def extract(text: str, current: dict | None = None, expected: str | None = None,
-            history: list[dict] | None = None) -> tuple[dict, str]:
-    """Return (updates, engine) — engine is 'cloud' or 'local'."""
+            history: list[dict] | None = None) -> tuple[dict, str, str | None]:
+    """Return (updates, engine, action) — engine is 'cloud' or 'local'."""
     current = current or {}
     cloud = extract_llm(text, current, history)
     if cloud:
+        cloud_updates, action = cloud
         # Local rules are still useful for specs/units the model may miss;
         # cloud wins on conflicts because it saw the full context.
         local = extract_local(text, current, expected)
-        merged = {**local, **cloud}
-        return merged, "cloud"
-    return extract_local(text, current, expected), "local"
+        merged = {**local, **cloud_updates}
+        return merged, "cloud", action
+    return extract_local(text, current, expected), "local", None
 
 
 # --------------------------------------------------------------------------
@@ -612,7 +737,7 @@ _RESET = ("از اول", "شروع دوباره", "دوباره شروع", "ری
 
 
 def detect_intent(text_raw: str) -> tuple[str, str | None]:
-    """Return (intent, payload): confirm|cancel|reset|search|greeting|code_suggestion|none."""
+    """Return (intent, payload): confirm|cancel|reset|search|delete|greeting|code_suggestion|none."""
     text = normalize(text_raw).strip()
     stripped = text.strip(" .؟!،")
     if any(p in text for p in _RESET):
@@ -622,6 +747,10 @@ def detect_intent(text_raw: str) -> tuple[str, str | None]:
     if "جستجو" in text or text.startswith("پیدا کن") or "پیداش کن" in text:
         query = re.sub(r"^(لطفا|لطفاً)?\s*(جستجو|پیدا کن|پیداش کن)\s+", "", text).strip(" ،؛:")
         return "search", query or None
+    if "حذف" in text or ("پاک کن" in text and ("کالا" in text or "کد" in text)):
+        query = re.sub(r"^.*?(?:حذف|پاک کن)\s*(?:کن\s*)?", "", text)
+        query = re.sub(r"^(کالای\s*)?(کالا\s*)?(را\s*)?", "", query).strip(" ،؛:")
+        return "delete", query or None
     if stripped in ("سلام", "درود", "hello", "hi") or text.startswith("سلام"):
         if len(text.split()) <= 3:
             return "greeting", None
@@ -648,14 +777,34 @@ def summary_lines(product: dict) -> list[str]:
         f"واحد: {unit}",
     ]
     extras = []
+    if product.get("is_active") is False:
+        extras.append("وضعیت: غیرفعال")
+    if product.get("avg_buy_price"):
+        extras.append(f"میانگین قیمت خرید: {show('avg_buy_price', True)}")
+    if product.get("last_buy_price"):
+        extras.append(f"آخرین قیمت خرید: {show('last_buy_price', True)}")
+    if product.get("darsad_forush") is not None:
+        extras.append(f"درصد فروش: {fa_digits(product['darsad_forush'])}٪")
+    if product.get("stock_qty"):
+        extras.append(f"تعداد اولیه: {fa_digits(product['stock_qty'])}")
     if product.get("manufacturer"):
         extras.append(f"سازنده: {product['manufacturer']}")
     if product.get("model"):
         extras.append(f"مدل: {product['model']}")
     if product.get("place"):
         extras.append(f"مکان: {product['place']}")
+    if product.get("tax_id"):
+        extras.append(f"شناسه کالا/خدمت: {product['tax_id']}")
     if product.get("karton_code"):
         extras.append(f"کد کارتن: {product['karton_code']}")
+    if product.get("karton_count"):
+        extras.append(f"تعداد در هر کارتن: {fa_digits(product['karton_count'])}")
+    if product.get("karton_sell_price"):
+        extras.append(f"قیمت فروش کارتن: {show('karton_sell_price', True)}")
+    if product.get("serial_usage"):
+        extras.append("استفاده اجباری از سریال: بله")
+    if product.get("include_hazhaml"):
+        extras.append(f"هزینه حمل: {show('transport_amount', True)}")
     if product.get("levy") is not None:
         extras.append(f"مالیات: {fa_digits(product['levy'])}٪")
     specs = [str(product.get(f"spec{i}")) for i in range(1, 11) if product.get(f"spec{i}")]

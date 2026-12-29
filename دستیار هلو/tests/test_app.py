@@ -20,6 +20,7 @@ def reset_state():
         "expected": None,
         "awaiting_confirm": False,
         "asked_specs": False,
+        "awaiting_delete": None,
     })
 
 
@@ -91,6 +92,50 @@ class ChatFlowTests(unittest.TestCase):
                                return_value=[{"code": "0101003", "name": "کالاي نمونه", "sellPrice": 65000}]):
             res = self.client.post("/api/chat", json={"message": "جستجو کالاي نمونه"}).get_json()
         self.assertIn("0101003", res["reply"])
+
+    def test_register_instruction_in_same_message_registers(self):
+        # «بیا این کالا را با این مشخصات ثبت کن: …» — the AI does the whole
+        # job in one turn (product_instructions قواعد عامل ۳).
+        with mock.patch.object(webapp.holoo_db, "insert_article",
+                               return_value={"code": "0101006", "internalCode": "0101004", "name": "قلم"}) as ins:
+            res = self.client.post("/api/chat", json={
+                "message": "بیا این کالا را با این مشخصات ثبت کن: قلم، کدش 0101006، فروش ۱۰ هزار، واحد عدد"})
+        data = res.get_json()
+        self.assertEqual(data.get("savedCode"), "0101006")
+        ins.assert_called_once()
+        product = ins.call_args.args[1]
+        self.assertEqual(product["code"], "0101006")
+        self.assertEqual(product["sell_price"], 10000)
+
+    def test_register_instruction_incomplete_does_not_register(self):
+        with mock.patch.object(webapp.holoo_db, "insert_article") as ins:
+            res = self.client.post("/api/chat", json={
+                "message": "بیا این کالا را ثبت کن: قلم، فروش ۱۰ هزار"})
+        data = res.get_json()
+        self.assertNotIn("savedCode", data)
+        ins.assert_not_called()
+        self.assertIn("code", data["missing"])
+
+    def test_delete_is_two_step(self):
+        found = [{"internalCode": "0101003", "code": "0101003", "name": "کالاي نمونه", "sellPrice": 65000}]
+        with mock.patch.object(webapp.holoo_db, "find_articles", return_value=found), \
+             mock.patch.object(webapp.holoo_db, "delete_article",
+                               return_value={"internalCode": "0101003", "code": "0101003", "name": "کالاي نمونه"}) as dele:
+            r1 = self.client.post("/api/chat", json={"message": "حذف کالا 0101003"}).get_json()
+            self.assertTrue(r1["awaitingDelete"])
+            dele.assert_not_called()
+            r2 = self.client.post("/api/chat", json={"message": "حذف کن"}).get_json()
+        self.assertEqual(r2.get("deletedCode"), "0101003")
+        dele.assert_called_once()
+        self.assertEqual(dele.call_args.args[1], "0101003")
+
+    def test_instructions_endpoint(self):
+        res = self.client.get("/api/instructions")
+        self.assertEqual(res.status_code, 200)
+        text = res.get_json()["text"]
+        self.assertIn("A_Code_C", text)
+        self.assertIn("ArticlePrice", text)
+        self.assertIn("IncField", text)
 
     def test_code_suggestion_sets_draft(self):
         self.client.post("/api/chat", json={"message": "قلم جدید"})

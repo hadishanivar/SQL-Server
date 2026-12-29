@@ -80,6 +80,15 @@ function buildForm() {
       input = document.createElement("select");
       input.id = "field_unit_code";
       input.innerHTML = '<option value="">— انتخاب واحد —</option>';
+    } else if (f.kind === "bool") {
+      input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = "field_" + f.key;
+    } else if (f.kind === "select") {
+      input = document.createElement("select");
+      input.id = "field_" + f.key;
+      input.innerHTML = (f.options || []).map((o) =>
+        `<option value="${escapeHtml(o[0])}">${escapeHtml(o[1])}</option>`).join("");
     } else {
       input = document.createElement(f.key === "description" ? "textarea" : "input");
       input.id = "field_" + f.key;
@@ -115,7 +124,7 @@ function collectForm() {
   for (const f of fieldsDef) {
     const el = document.getElementById("field_" + f.key);
     if (!el) continue;
-    out[f.key] = el.value.trim();
+    out[f.key] = f.kind === "bool" ? el.checked : el.value.trim();
   }
   const unitSel = $("field_unit_code");
   if (unitSel) out.unit_code = unitSel.value;
@@ -130,7 +139,8 @@ function applyDraft(payload) {
     const el = document.getElementById("field_" + f.key);
     if (!el || document.activeElement === el) continue;
     const v = draft[f.key];
-    el.value = v === null || v === undefined ? "" : String(v);
+    if (f.kind === "bool") el.checked = !!v;
+    else el.value = v === null || v === undefined ? "" : String(v);
   }
   const unitSel = $("field_unit_code");
   if (unitSel && draft.unit_code !== null && draft.unit_code !== undefined) {
@@ -174,6 +184,10 @@ function renderChips(payload) {
     b.addEventListener("click", action);
     chipsEl.appendChild(b);
   };
+  if (payload && payload.awaitingDelete) {
+    mk("🗑️ بله، حذف کن", () => sendMessage("حذف کن"));
+    mk("انصراف", () => sendMessage("لغو"));
+  }
   if (payload && payload.awaitingConfirm) {
     mk("✅ بله، ثبت کن", () => sendMessage("ثبت کن"));
   }
