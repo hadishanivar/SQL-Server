@@ -256,6 +256,26 @@ class DriverStateTests(unittest.TestCase):
         self.assertEqual(data["resolvedDriver"], "ODBC Driver 18 for SQL Server")
 
 
+class PrintCardsTests(unittest.TestCase):
+    """Multi-print property cards: 2 per row, 16 per A4 page."""
+
+    def setUp(self):
+        reset_state()
+        self.client = webapp.app.test_client()
+
+    def test_print_cards_page_renders_with_samples(self):
+        resp = self.client.get("/print-cards")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_data(as_text=True)
+        self.assertIn("چاپ گروهی کارت ملک", body)
+        self.assertIn("1082", body)  # sample line from the ملک list
+        self.assertIn("PER_PAGE = 16", body)
+
+    def test_home_links_to_print_cards(self):
+        body = self.client.get("/").get_data(as_text=True)
+        self.assertIn("/print-cards", body)
+
+
 class FrozenBuildSupportTests(unittest.TestCase):
     """Support for the PyInstaller/Inno installer build (packaging/)."""
 
