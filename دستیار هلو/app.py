@@ -242,6 +242,12 @@ def test_ai_settings():
     return jsonify(result), (200 if result.get("ok") else 502)
 
 
+@app.get("/print-cards")
+def print_cards():
+    """چاپ گروهی کارت ملک: ۲ کارت در هر ردیف، ۱۶ کارت در هر صفحهٔ A4."""
+    return render_template("print_cards.html")
+
+
 @app.get("/api/instructions")
 def instructions():
     """دستورالعمل رسمی برنامه (همان متنی که پرامپت هوش مصنوعی ابری هم می‌خواند)."""
